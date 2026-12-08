@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+dist/
+bench/real/
+bench/out/
+bench/models/
+bench/heavy/
+*.glb
+*.gltf
+*.fbx
+*.blend
+*.blend1
+*.log
+*_log.txt
+results.jsonl
+.claude/

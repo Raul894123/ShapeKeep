@@ -1,0 +1,180 @@
+"""Two-sided shape comparison between an original mesh and its remeshed result.
+
+Distances are fractions of the original's bounding-box diagonal, so 0.01 means 1%.
+"""
+import numpy as np
+from mathutils import Vector
+
+LOST_THRESHOLD = 0.01
+REGION_SIZE = 0.015
+REGION_MIN_SAMPLES = 8
+
+
+def _geometry(obj):
+    mesh = obj.data
+    mesh.calc_loop_triangles()
+    co = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
+    mesh.vertices.foreach_get("co", co)
+    tris = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
+    mesh.loop_triangles.foreach_get("vertices", tris)
+    return co.reshape(-1, 3), tris.reshape(-1, 3)
+
+
+def bbox_diagonal(obj):
+    co = np.empty(len(obj.data.vertices) * 3, dtype=np.float32)
+    obj.data.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    return float(np.linalg.norm(co.max(axis=0) - co.min(axis=0)))
+
+
+def bbox_center(obj):
+    """From the mesh itself: obj.bound_box is stale until the next depsgraph update."""
+    co = np.empty(len(obj.data.vertices) * 3, dtype=np.float32)
+    obj.data.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    return Vector((co.max(axis=0) + co.min(axis=0)) / 2)
+
+
+def sample_surface(obj, count, seed=0):
+    """Area-weighted random points on the surface, with face normals (object space)."""
+    co, tris = _geometry(obj)
+    a = co[tris[:, 0]]
+    ab = co[tris[:, 1]] - a
+    ac = co[tris[:, 2]] - a
+    cross = np.cross(ab, ac)
+    length = np.linalg.norm(cross, axis=1)
+    cdf = np.cumsum(length, dtype=np.float64)
+    rng = np.random.default_rng(seed)
+    pick = np.searchsorted(cdf, rng.random(count) * cdf[-1])
+    pick = np.minimum(pick, len(tris) - 1)
+    u, v = rng.random((2, count, 1), dtype=np.float32)
+    flip = (u + v) > 1.0
+    u, v = np.where(flip, 1 - u, u), np.where(flip, 1 - v, v)
+    points = a[pick] + u * ab[pick] + v * ac[pick]
+    normals = cross[pick] / np.maximum(length[pick], 1e-20)[:, None]
+    return points, normals
+
+
+def _distances(points, normals, target, to_target):
+    dist = np.empty(len(points), dtype=np.float64)
+    angle = np.empty(len(points), dtype=np.float64)
+    normal_matrix = to_target.to_3x3().inverted_safe().transposed()
+    scale = to_target.median_scale or 1.0
+    for i, (p, n) in enumerate(zip(points, normals)):
+        q = to_target @ Vector(p)
+        ok, loc, hit_normal, _ = target.closest_point_on_mesh(q)
+        if not ok:
+            dist[i], angle[i] = np.inf, 90.0
+            continue
+        dist[i] = (loc - q).length / scale
+        # Unsigned: generated meshes often have flipped faces.
+        dot = abs((normal_matrix @ Vector(n)).normalized().dot(hit_normal))
+        angle[i] = np.degrees(np.arccos(min(1.0, dot)))
+    return dist, angle
+
+
+def _summary(dist, angle):
+    return {
+        "mean": float(dist.mean()),
+        "p95": float(np.percentile(dist, 95)),
+        "max": float(dist.max()),
+        "lost_pct": float((dist > LOST_THRESHOLD).mean() * 100),
+        "normal_deg": float(angle.mean()),
+    }
+
+
+def _worst_regions(points, dist, angle, diag):
+    """Whole-model statistics hide a melted hand on a full figure, so judge small cubes one by one.
+    Returns the cube with the largest mean distance and the one with the largest mean normal error."""
+    cells = np.floor(points / (diag * REGION_SIZE)).astype(np.int64)
+    _, index, count = np.unique(cells, axis=0, return_inverse=True, return_counts=True)
+    index = index.ravel()
+    mean_dist = np.bincount(index, dist) / count
+    mean_angle = np.bincount(index, angle) / count
+    valid = count >= REGION_MIN_SAMPLES
+    if not valid.any():
+        valid[:] = True
+
+    def describe(score):
+        worst = int(np.argmax(np.where(valid, score, -1.0)))
+        center = points[index == worst].mean(axis=0)
+        return {"mean": float(mean_dist[worst]), "normal_deg": float(mean_angle[worst]), "center": [float(c) for c in center]}
+    return describe(mean_dist), describe(mean_angle)
+
+
+def filled_gaps(original, result, samples=40000, seed=2, widest=0.02, narrowest=0.0005):
+    """Find narrow gaps in the original (between fingers, straps, fins) and check they are still empty.
+
+    Fused parts move the surface by only half a gap, so distances cannot tell them from a coarse mesh.
+    Needs consistent outward normals on both meshes, and both in the same space.
+    """
+    diag = bbox_diagonal(original)
+    points, normals = sample_surface(original, samples, seed)
+    middles, filled = [], []
+    for p, n in zip(points, normals):
+        p, n = Vector(p), Vector(n)
+        hit, loc, hit_normal, _ = original.ray_cast(p + n * diag * 1e-5, n, distance=diag * widest)
+        if not hit or hit_normal.dot(n) > -0.5 or (loc - p).length < diag * narrowest:
+            continue
+        middle = (p + loc) / 2
+        ok, near, near_normal, _ = result.closest_point_on_mesh(middle)
+        middles.append(middle[:])
+        filled.append(ok and (middle - near).dot(near_normal) < 0)
+    report = {"gap_samples": len(middles), "filled_pct": 0.0, "filled_regions": 0, "center": None}
+    if not middles:
+        return report
+    middles, filled = np.array(middles), np.array(filled, dtype=np.float64)
+    cells = np.floor(middles / (diag * REGION_SIZE)).astype(np.int64)
+    _, index, count = np.unique(cells, axis=0, return_inverse=True, return_counts=True)
+    index = index.ravel()
+    share = np.bincount(index, filled) / count
+    closed = (count >= 5) & (share > 0.5)
+    report.update(filled_pct=float(filled.mean() * 100), filled_regions=int(closed.sum()))
+    if closed.any():
+        worst = int(np.argmax(np.where(closed, count * share, -1)))
+        report["center"] = [float(c) for c in middles[index == worst].mean(axis=0)]
+    return report
+
+
+def topology(obj):
+    mesh = obj.data
+    sides = np.empty(len(mesh.polygons), dtype=np.int32)
+    mesh.polygons.foreach_get("loop_total", sides)
+    loop_edges = np.empty(len(mesh.loops), dtype=np.int32)
+    mesh.loops.foreach_get("edge_index", loop_edges)
+    uses = np.bincount(loop_edges, minlength=len(mesh.edges))
+    return {
+        "verts": len(mesh.vertices),
+        "faces": len(mesh.polygons),
+        "tris": int((sides - 2).sum()),
+        "quad_pct": float((sides == 4).mean() * 100) if len(sides) else 0.0,
+        "open_edges": int((uses == 1).sum()),
+        "nonmanifold_edges": int((uses > 2).sum()),
+    }
+
+
+def compare(original, result, samples=40000, seed=0):
+    """original_to_result catches parts that vanished or fused;
+    result_to_original catches geometry that was invented."""
+    diag = bbox_diagonal(original)
+    to_result = result.matrix_world.inverted() @ original.matrix_world
+    to_original = original.matrix_world.inverted() @ result.matrix_world
+
+    pts, nrm = sample_surface(original, samples, seed)
+    d, a = _distances(pts, nrm, result, to_result)
+    forward = _summary(d / diag, a)
+    regions = [_worst_regions(pts, d / diag, a, diag)]
+
+    pts, nrm = sample_surface(result, samples, seed + 1)
+    d, a = _distances(pts, nrm, original, to_original)
+    backward = _summary(d / diag, a)
+    regions.append(_worst_regions(pts, d / diag, a, diag))
+    return {
+        "original_to_result": forward,
+        "result_to_original": backward,
+        "worst_p95": max(forward["p95"], backward["p95"]),
+        "worst_max": max(forward["max"], backward["max"]),
+        "worst_region": max((r[0] for r in regions), key=lambda r: r["mean"]),
+        "worst_region_normals": max((r[1] for r in regions), key=lambda r: r["normal_deg"]),
+        "topology": topology(result),
+    }

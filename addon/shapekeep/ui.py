@@ -1,0 +1,146 @@
+import bpy
+from bpy.app.translations import pgettext_iface as _
+
+from . import bridge, scene_jobs
+
+PRESETS = {"MOBILE": (5_000, 1024), "GAME": (20_000, 2048), "RENDER": (80_000, 4096)}
+
+
+class ShapeKeepSettings(bpy.types.PropertyGroup):
+    preset: bpy.props.EnumProperty(name="Preset", default="GAME", items=[
+        ("MOBILE", "Mobile game", "5,000 triangles, 1K textures"),
+        ("GAME", "PC game", "20,000 triangles, 2K textures"),
+        ("RENDER", "Render", "80,000 triangles, 4K textures"),
+        ("CUSTOM", "Custom", "Choose the numbers yourself")])
+    mode: bpy.props.EnumProperty(name="Mesh", default="QUADS", items=[
+        ("QUADS", "Quads", "For characters, animation and further editing"),
+        ("TRIS", "Triangles", "Most accurate. Best for props that do not bend")])
+    target_tris: bpy.props.IntProperty(name="Triangles", default=20_000, min=200, max=1_000_000)
+    texture_size: bpy.props.EnumProperty(name="Textures", default="2048", items=[
+        ("0", "None", "Shape only"), ("1024", "1K", ""), ("2048", "2K", ""), ("4096", "4K", "")])
+
+    def resolved(self):
+        return PRESETS.get(self.preset) or (self.target_tris, int(self.texture_size))
+
+
+class SHAPEKEEP_OT_run(bpy.types.Operator):
+    """Make a light copy of the active object. The original is hidden, never changed"""
+    bl_idname = "shapekeep.run"
+    bl_label = "Make it light"
+
+    @classmethod
+    def poll(cls, context):
+        busy = scene_jobs.current and scene_jobs.current.state == "running"
+        return not busy and context.object is not None and context.object.type == "MESH"
+
+    def execute(self, context):
+        settings = context.scene.shapekeep
+        tris, texture = settings.resolved()
+        try:
+            scene_jobs.start(context.object, tris, settings.mode, texture)
+        except RuntimeError as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class SHAPEKEEP_OT_cancel(bpy.types.Operator):
+    """Stop the current job"""
+    bl_idname = "shapekeep.cancel"
+    bl_label = "Cancel"
+
+    def execute(self, context):
+        scene_jobs.discard()
+        return {"FINISHED"}
+
+
+class SHAPEKEEP_OT_compare(bpy.types.Operator):
+    """Switch between the original and the result"""
+    bl_idname = "shapekeep.compare"
+    bl_label = "Before / After"
+
+    def execute(self, context):
+        job = scene_jobs.current
+        original = bpy.data.objects.get(job.source_name) if job else None
+        result = bpy.data.objects.get(job.result_name) if job else None
+        if not original or not result:
+            self.report({"ERROR"}, "The original or the result is gone")
+            return {"CANCELLED"}
+        show_original = original.hide_get()
+        original.hide_set(not show_original)
+        result.hide_set(show_original)
+        return {"FINISHED"}
+
+
+class SHAPEKEEP_OT_bridge(bpy.types.Operator):
+    """Let an AI assistant on this computer list objects and start jobs through MCP"""
+    bl_idname = "shapekeep.bridge"
+    bl_label = "AI control"
+
+    def execute(self, context):
+        bridge.stop() if bridge.running() else bridge.start()
+        return {"FINISHED"}
+
+
+class SHAPEKEEP_PT_panel(bpy.types.Panel):
+    bl_label = "ShapeKeep"
+    bl_space_type = "VIEW_3D"
+    bl_region_type = "UI"
+    bl_category = "ShapeKeep"
+
+    def draw(self, context):
+        layout, settings = self.layout, context.scene.shapekeep
+        layout.prop(settings, "preset")
+        layout.row().prop(settings, "mode", expand=True)
+        if settings.preset == "CUSTOM":
+            layout.prop(settings, "target_tris")
+            layout.prop(settings, "texture_size")
+        row = layout.row()
+        row.scale_y = 1.8
+        row.operator("shapekeep.run", icon="MOD_REMESH")
+        if scene_jobs.current:
+            self._job(layout.box(), scene_jobs.current)
+        layout.separator()
+        layout.operator("shapekeep.bridge", icon="LINKED" if bridge.running() else "UNLINKED", depress=bridge.running())
+
+    def _job(self, box, job):
+        if job.state == "running":
+            box.label(text=_("Working: {} s").format(int(job.job.elapsed)), icon="SORTTIME")
+            box.operator("shapekeep.cancel", icon="X")
+            return
+        if job.state == "error":
+            box.alert = True
+            box.label(text="Failed", icon="ERROR")
+            for i in range(0, min(len(job.error), 200), 40):
+                box.label(text=job.error[i:i + 40], translate=False)
+            return
+        report, shape = job.report, job.report["shape"]
+        column = box.column(align=True)
+        column.alert = not report["passed"]
+        column.label(text="Shape kept" if report["passed"] else "Shape changed too much, check it",
+                     icon="CHECKMARK" if report["passed"] else "ERROR")
+        column = box.column(align=True)
+        column.label(text=f"{report['input']['tris']:,} > {shape['topology']['tris']:,}", translate=False)
+        column.label(text=_("Quads: {:.0f}%").format(shape["topology"]["quad_pct"]), translate=False)
+        column.label(text=_("Deviation: {:.2f}% of size").format(shape["worst_p95"] * 100), translate=False)
+        if report["strategy"] == "quad_dominant":
+            column.label(text="Pure quads lost details,", icon="INFO")
+            column.label(text="so a mixed mesh was used")
+        specks = report["cleaning"]["specks_removed"]
+        if specks:
+            column.label(text=_("Floating bits removed: {}").format(specks), translate=False)
+        box.operator("shapekeep.compare", icon="ARROW_LEFTRIGHT")
+
+
+CLASSES = (ShapeKeepSettings, SHAPEKEEP_OT_run, SHAPEKEEP_OT_cancel, SHAPEKEEP_OT_compare, SHAPEKEEP_OT_bridge, SHAPEKEEP_PT_panel)
+
+_RU = {
+    "Preset": "Пресет", "Mobile game": "Мобильная игра", "PC game": "Игра на ПК", "Render": "Рендер", "Custom": "Свои настройки",
+    "Quads": "Квады", "Triangles": "Треугольники", "Textures": "Текстуры", "None": "Нет",
+    "Make it light": "Облегчить модель", "Cancel": "Отмена", "Before / After": "До / После", "AI control": "Управление через ИИ",
+    "Working: {} s": "Считаю: {} с", "Failed": "Не получилось",
+    "Pure quads lost details,": "Чистые квады теряли детали,", "so a mixed mesh was used": "поэтому сетка смешанная", "Shape kept": "Форма сохранена",
+    "Shape changed too much, check it": "Форма заметно изменилась, проверь", "Quads: {:.0f}%": "Квады: {:.0f}%",
+    "Deviation: {:.2f}% of size": "Отклонение: {:.2f}% размера", "Floating bits removed: {}": "Убрано мусора: {}",
+}
+TRANSLATIONS = {"ru_RU": {(context, en): ru for en, ru in _RU.items() for context in ("*", "Operator")}}

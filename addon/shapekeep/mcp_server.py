@@ -1,0 +1,203 @@
+"""MCP server for ShapeKeep (stdio, standard library only): python mcp_server.py
+
+File tools start their own background Blender. Scene tools need an open Blender
+with "AI control" switched on in the ShapeKeep panel.
+"""
+import base64
+import glob
+import json
+import os
+import shutil
+import socket
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import jobs
+
+_jobs = {}
+MAX_WAIT = 45
+
+_SETTINGS = {
+    "target_tris": {"type": "integer", "minimum": 200, "maximum": 1000000, "default": 20000, "description": "Triangle budget. A quad counts as two."},
+    "mode": {"type": "string", "enum": ["QUADS", "TRIS"], "default": "QUADS", "description": "QUADS for things that bend or will be edited, TRIS for static props (most accurate)."},
+    "texture_size": {"type": "integer", "enum": [0, 1024, 2048, 4096], "default": 2048, "description": "Size of the baked textures; 0 skips baking."},
+}
+
+
+def _bridge_state():
+    try:
+        with open(jobs.STATE_FILE, encoding="utf-8") as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
+def _find_blender():
+    candidates = [os.environ.get("SHAPEKEEP_BLENDER"), _bridge_state().get("blender"), shutil.which("blender"),
+                  r"C:\Program Files (x86)\Steam\steamapps\common\Blender\blender.exe", "/Applications/Blender.app/Contents/MacOS/Blender"]
+    candidates += sorted(glob.glob(r"C:\Program Files\Blender Foundation\Blender *\blender.exe"), reverse=True)
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path
+    raise RuntimeError("Blender was not found. Set SHAPEKEEP_BLENDER to the full path of the Blender executable.")
+
+
+def _call_scene(command, **fields):
+    state = _bridge_state()
+    if not state:
+        raise RuntimeError("No open Blender is connected. Ask the user to switch on 'AI control' in the ShapeKeep panel.")
+    try:
+        with socket.create_connection(("127.0.0.1", state["port"]), timeout=60) as link:
+            link.sendall(json.dumps(dict(fields, command=command, token=state["token"])).encode() + b"\n")
+            answer = json.loads(link.makefile("rb").readline() or b"{}")
+    except (OSError, ValueError) as exc:
+        raise RuntimeError(f"Blender did not answer ({exc}). Is it still open?") from exc
+    if not answer.get("ok"):
+        raise RuntimeError(answer.get("error", "Blender refused the request"))
+    return answer["data"]
+
+
+def _start(spec):
+    if not os.path.isfile(spec["input"]):
+        raise RuntimeError(f"file not found: {spec['input']}")
+    if any(job.poll() is None for job in _jobs.values()):
+        raise RuntimeError("another job is still running; wait for it with get_report")
+    job = jobs.Job(_find_blender(), spec)
+    job_id = f"job{len(_jobs) + 1}"
+    _jobs[job_id] = job
+    return job_id, job
+
+
+def _wait(poll, seconds):
+    deadline = time.time() + min(max(seconds, 0), MAX_WAIT)
+    while True:
+        answer = poll()
+        if answer is not None or time.time() >= deadline:
+            return answer
+        time.sleep(0.5)
+
+
+def analyze_model(path):
+    _, job = _start({"action": "analyze", "input": os.path.abspath(path)})
+    answer = _wait(job.poll, MAX_WAIT)
+    if answer is None:
+        job.cancel("analysis took too long")
+        answer = job.answer
+    if not answer["ok"]:
+        raise RuntimeError(answer["error"])
+    return answer["report"]
+
+
+def process_model(path, output, target_tris=20000, mode="QUADS", texture_size=2048):
+    output = os.path.abspath(output)
+    if os.path.exists(output):
+        raise RuntimeError(f"{output} already exists; choose another name")
+    if os.path.splitext(output)[1].lower() not in (".glb", ".fbx", ".blend"):
+        raise RuntimeError("output must end in .glb, .fbx or .blend")
+    if not os.path.isdir(os.path.dirname(output)):
+        raise RuntimeError("the output folder does not exist")
+    folder = jobs.tempfile.mkdtemp(prefix="shapekeep_")
+    job_id, _ = _start({"input": os.path.abspath(path), "output": output, "preview": os.path.join(folder, "preview.png"),
+                        "target_tris": target_tris, "mode": mode, "texture_size": texture_size})
+    return {"job_id": job_id, "next": "call get_report"}
+
+
+def get_report(job_id, wait_seconds=30):
+    if job_id == "scene":
+        def poll():
+            status = _call_scene("status")
+            return None if status["state"] == "running" else status
+        return _wait(poll, wait_seconds) or {"state": "running"}
+    if job_id not in _jobs:
+        raise RuntimeError(f"unknown job: {job_id}")
+    job = _jobs[job_id]
+    answer = _wait(job.poll, wait_seconds)
+    return {"state": "running", "seconds": round(job.elapsed)} if answer is None else dict(answer, state="done" if answer["ok"] else "error")
+
+
+def get_preview(job_id):
+    report = get_report(job_id, 0)
+    if report["state"] != "done":
+        raise RuntimeError(f"no preview: the job is in state {report['state']}")
+    images = []
+    for path in report["report"].get("previews", []):
+        with open(path, "rb") as handle:
+            images.append({"type": "image", "mimeType": "image/png", "data": base64.b64encode(handle.read()).decode()})
+    return images
+
+
+def list_scene_objects():
+    return _call_scene("list_objects")
+
+
+def process_scene_object(object, target_tris=20000, mode="QUADS", texture_size=2048):
+    _call_scene("start", object=object, target_tris=target_tris, mode=mode, texture_size=texture_size)
+    return {"job_id": "scene", "next": "call get_report"}
+
+
+def _tool(function, description, properties, required=()):
+    return function.__name__, (function, {"name": function.__name__, "description": description,
+                                          "inputSchema": {"type": "object", "properties": properties, "required": list(required)}})
+
+
+_PATH = {"type": "string", "description": "Full path to a .glb, .gltf, .fbx, .obj, .stl, .ply or .blend file."}
+_JOB = {"type": "string", "description": "The id a process tool returned ('scene' for an object in the open scene)."}
+TOOLS = dict([
+    _tool(analyze_model, "Count triangles, open and non-manifold edges and materials in a model file.", {"path": _PATH}, ["path"]),
+    _tool(process_model, "Make a light copy of a model file: repair, remesh, unwrap, bake textures. The input is never changed. Returns a job id at once.",
+          {"path": _PATH, "output": {"type": "string", "description": "Full path of a new .glb, .fbx or .blend file."}, **_SETTINGS}, ["path", "output"]),
+    _tool(get_report, "Wait for a job and get its report. If report.passed is false the shape was damaged; report.problems says how and where (model coordinates): try TRIS or a higher target_tris. "
+                      "Distances are fractions of the model's diagonal; original_to_result.lost_pct is the share of the original surface that vanished. "
+                      "strategy quad_dominant means pure quads damaged the shape and a mixed mesh was used; see shape.topology.quad_pct.",
+          {"job_id": _JOB, "wait_seconds": {"type": "integer", "default": 30, "maximum": MAX_WAIT}}, ["job_id"]),
+    _tool(get_preview, "Pictures of a finished job: original on the left, result on the right. Always look at them before calling a result good.", {"job_id": _JOB}, ["job_id"]),
+    _tool(list_scene_objects, "List mesh objects in the user's open Blender.", {}),
+    _tool(process_scene_object, "Make a light copy of an object in the user's open Blender. The original is hidden, not changed.",
+          {"object": {"type": "string"}, **_SETTINGS}, ["object"]),
+])
+
+
+def _respond(message):
+    method, params = message.get("method"), message.get("params") or {}
+    if method == "initialize":
+        return {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
+                "serverInfo": {"name": "shapekeep", "version": "0.1.0"}}
+    if method == "ping":
+        return {}
+    if method == "tools/list":
+        return {"tools": [schema for _, schema in TOOLS.values()]}
+    if method == "tools/call":
+        try:
+            function, _ = TOOLS[params["name"]]
+            data = function(**(params.get("arguments") or {}))
+        except Exception as exc:
+            return {"content": [{"type": "text", "text": f"{type(exc).__name__}: {exc}"}], "isError": True}
+        is_images = isinstance(data, list) and data and data[0].get("type") == "image"
+        return {"content": data if is_images else [{"type": "text", "text": json.dumps(data, indent=1, ensure_ascii=False)}]}
+    return None
+
+
+def main():
+    sys.stdin.reconfigure(encoding="utf-8")
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
+    for line in sys.stdin:
+        if not line.strip():
+            continue
+        try:
+            message = json.loads(line)
+        except ValueError:
+            continue
+        if "id" not in message:
+            continue
+        result = _respond(message)
+        reply = {"jsonrpc": "2.0", "id": message["id"]}
+        reply.update({"error": {"code": -32601, "message": "unknown method"}} if result is None else {"result": result})
+        sys.stdout.write(json.dumps(reply, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    for job in _jobs.values():
+        job.cancel()
+
+
+if __name__ == "__main__":
+    main()

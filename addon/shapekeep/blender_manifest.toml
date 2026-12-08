@@ -1,0 +1,14 @@
+schema_version = "1.0.0"
+id = "shapekeep"
+version = "0.1.0"
+name = "ShapeKeep"
+tagline = "Make huge AI-generated models light without losing shape"
+maintainer = "ShapeKeep"
+type = "add-on"
+tags = ["Mesh", "Game Engine", "Bake"]
+blender_version_min = "5.3.0"
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Exchange models with the background worker and store reports"
+network = "Optional local-only connection for AI assistants, off by default"
