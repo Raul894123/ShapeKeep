@@ -1,5 +1,7 @@
 """Mesh reduction building blocks. Every function edits the object it is given."""
 import bpy
+import numpy as np
+from mathutils import Matrix
 
 
 class RemeshError(RuntimeError):
@@ -43,35 +45,28 @@ def decimate(obj, target_tris):
     _apply(obj, mod)
 
 
-def voxel(obj, voxel_size):
-    activate(obj)
-    obj.data.remesh_voxel_size = voxel_size
-    obj.data.remesh_voxel_adaptivity = 0.0
-    if "FINISHED" not in bpy.ops.object.voxel_remesh():
-        raise RemeshError("voxel remesh failed")
-
-
-def quadriflow(obj, target_faces, sharp=False, seed=0):
+def quadriflow(obj, target_faces):
     activate(obj)
     before = len(obj.data.polygons)
+    # Blender refuses meshes with edges shorter than 0.0001 units, so work at a large scale.
+    size = max(obj.dimensions) or 1.0
+    obj.data.transform(Matrix.Scale(1000.0 / size, 4))
     try:
         status = bpy.ops.object.quadriflow_remesh(
-            mode="FACES", target_faces=target_faces, seed=seed,
-            use_preserve_sharp=sharp, use_preserve_boundary=False,
+            mode="FACES", target_faces=target_faces, seed=0,
+            use_preserve_sharp=False, use_preserve_boundary=False,
             use_mesh_symmetry=False, smooth_normals=False)
     except RuntimeError as exc:
         raise RemeshError(f"QuadriFlow: {exc}") from exc
+    finally:
+        obj.data.transform(Matrix.Scale(size / 1000.0, 4))
+        obj.data.update()
     if "FINISHED" not in status or len(obj.data.polygons) == before:
         raise RemeshError("QuadriFlow rejected the mesh (usually non-manifold input)")
-
-
-def project_back(obj, original):
-    """Pull vertices onto the original surface."""
-    mod = obj.modifiers.new("Project", "SHRINKWRAP")
-    mod.target = original
-    mod.wrap_method = "NEAREST_SURFACEPOINT"
-    mod.wrap_mode = "ON_SURFACE"
-    _apply(obj, mod)
+    co = np.empty(len(obj.data.vertices) * 3, np.float32)
+    obj.data.vertices.foreach_get("co", co)
+    if not np.isfinite(co).all():
+        raise RemeshError("QuadriFlow returned broken coordinates")
 
 
 def join_to_quads(obj, max_angle=0.7):

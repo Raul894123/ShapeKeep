@@ -8,6 +8,8 @@ from mathutils import Vector
 LOST_THRESHOLD = 0.01
 REGION_SIZE = 0.015
 REGION_MIN_SAMPLES = 8
+REGION_LIMIT = 0.003
+MAX_PLACES = 40
 
 
 def _geometry(obj):
@@ -99,7 +101,9 @@ def _worst_regions(points, dist, angle, diag):
         worst = int(np.argmax(np.where(valid, score, -1.0)))
         center = points[index == worst].mean(axis=0)
         return {"mean": float(mean_dist[worst]), "normal_deg": float(mean_angle[worst]), "center": [float(c) for c in center]}
-    return describe(mean_dist), describe(mean_angle)
+    bad = np.flatnonzero(valid & (mean_dist > REGION_LIMIT))
+    bad = bad[np.argsort(-mean_dist[bad])][:MAX_PLACES]
+    return describe(mean_dist), describe(mean_angle), [points[index == i].mean(axis=0).tolist() for i in bad]
 
 
 def filled_gaps(original, result, samples=40000, seed=2, widest=0.02, narrowest=0.0005):
@@ -120,7 +124,7 @@ def filled_gaps(original, result, samples=40000, seed=2, widest=0.02, narrowest=
         ok, near, near_normal, _ = result.closest_point_on_mesh(middle)
         middles.append(middle[:])
         filled.append(ok and (middle - near).dot(near_normal) < 0)
-    report = {"gap_samples": len(middles), "filled_pct": 0.0, "filled_regions": 0, "center": None}
+    report = {"gap_samples": len(middles), "filled_pct": 0.0, "filled_regions": 0, "center": None, "places": []}
     if not middles:
         return report
     middles, filled = np.array(middles), np.array(filled, dtype=np.float64)
@@ -133,6 +137,7 @@ def filled_gaps(original, result, samples=40000, seed=2, widest=0.02, narrowest=
     if closed.any():
         worst = int(np.argmax(np.where(closed, count * share, -1)))
         report["center"] = [float(c) for c in middles[index == worst].mean(axis=0)]
+        report["places"] = [middles[index == i].mean(axis=0).tolist() for i in np.flatnonzero(closed)[:MAX_PLACES]]
     return report
 
 
@@ -176,5 +181,6 @@ def compare(original, result, samples=40000, seed=0):
         "worst_max": max(forward["max"], backward["max"]),
         "worst_region": max((r[0] for r in regions), key=lambda r: r["mean"]),
         "worst_region_normals": max((r[1] for r in regions), key=lambda r: r["normal_deg"]),
+        "bad_places": regions[0][2] + regions[1][2],
         "topology": topology(result),
     }

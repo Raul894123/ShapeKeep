@@ -37,6 +37,7 @@ def _use_gpu():
 def run(job):
     started = time.time()
     bpy.ops.wm.read_factory_settings(use_empty=True)
+    bpy.context.scene.render.use_persistent_data = True  # several bakes look at the same heavy mesh
     original, warnings = files.load(job["input"])
     if job.get("action") == "analyze":
         report = {"topology": metrics.topology(original), "materials": len([m for m in original.data.materials if m])}

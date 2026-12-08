@@ -3,7 +3,7 @@ import time
 
 import bpy
 
-from . import clean, metrics, remesh
+from . import clean, metrics, quads, remesh
 
 WORKING_TRIS = 150_000
 
@@ -29,42 +29,14 @@ class Limits:
         return found
 
 
-def _quads_near_budget(base, target_tris, sharp):
-    """QuadriFlow misses its face target by up to a third either way; keep the closest of a few requests."""
-    request, best, best_miss = target_tris // 2, None, None
-    for _ in range(3):
-        work = remesh.duplicate(base, "SK_quads")
-        try:
-            remesh.quadriflow(work, request, sharp=sharp)
-        except remesh.RemeshError:
-            bpy.data.objects.remove(work)
-            if best:
-                return best
-            raise
-        got = remesh.tri_count(work)
-        miss = abs(got - target_tris) / target_tris
-        if best is None or miss < best_miss:
-            if best:
-                bpy.data.objects.remove(best)
-            best, best_miss = work, miss
-        else:
-            bpy.data.objects.remove(work)
-        if miss < 0.1:
-            break
-        request = int(request * (target_tris / got) ** 0.7)
-    return best
+QUAD_ROUNDS = 5
+HOPELESS_PLACES = 25
+HOPELESS_LOSS = 4.0  # percent of the surface; enlarging a few places cannot repair more than this
 
 
-def _pure_quads(base, target_tris):
-    work = _quads_near_budget(base, target_tris, sharp=False)
-    remesh.project_back(work, base)
-    return work
-
-
-def _sharp_quads(base, target_tris):
-    work = _quads_near_budget(base, target_tris, sharp=True)
-    remesh.project_back(work, base)
-    return work
+def _quads(base, target_tris, places=()):
+    diagonal = metrics.bbox_diagonal(base)
+    return quads.even_quads(base, target_tris, diagonal, places=quads.merge_places(places, diagonal * 0.03))
 
 
 def _quad_dominant(base, target_tris):
@@ -78,13 +50,6 @@ def _triangles(base, target_tris):
     work = remesh.duplicate(base, "SK_triangles")
     remesh.decimate(work, target_tris)
     return work
-
-
-# Groups are tried in order. Within a group every strategy runs and the most accurate passing one wins.
-STRATEGIES = {
-    "QUADS": [[("pure_quads", _pure_quads), ("sharp_quads", _sharp_quads)], [("quad_dominant", _quad_dominant)]],
-    "TRIS": [[("triangles", _triangles)]],
-}
 
 
 def _try(name, build, base, target_tris, limits, samples):
@@ -105,6 +70,48 @@ def _try(name, build, base, target_tris, limits, samples):
     return candidate, attempt
 
 
+class _Best:
+    """Keeps the best candidate so far and deletes the others."""
+    def __init__(self, base, target_tris, limits, samples, attempts):
+        self.setup = (base, target_tris, limits, samples)
+        self.attempts, self.object, self.attempt, self.rank = attempts, None, None, None
+
+    def run(self, name, build):
+        candidate, attempt = _try(name, build, *self.setup)
+        self.attempts.append(attempt)
+        if candidate is None:
+            return attempt
+        rank = (not attempt["passed"], attempt["shape"]["worst_p95"])
+        if self.object is None or rank < self.rank:
+            if self.object:
+                bpy.data.objects.remove(self.object)
+            self.object, self.attempt, self.rank = candidate, attempt, rank
+        else:
+            bpy.data.objects.remove(candidate)
+        return attempt
+
+    @property
+    def passed(self):
+        return bool(self.attempt and self.attempt["passed"])
+
+
+def _run_quads(best):
+    """Even quads first. Each retry enlarges the places where the earlier ones damaged the shape."""
+    places = []
+    for _ in range(QUAD_ROUNDS):
+        attempt = best.run("even_quads", lambda base, tris: _quads(base, tris, places=places))
+        if best.passed or "shape" not in attempt:
+            break
+        wrong = attempt["shape"]["bad_places"] + attempt["gaps"]["places"]
+        attempt["hopeless"] = not places and (len(wrong) > HOPELESS_PLACES or
+                                              attempt["shape"]["original_to_result"]["lost_pct"] > HOPELESS_LOSS)
+        if attempt["hopeless"]:
+            break
+        places = places + wrong
+    if not best.passed:
+        best.run("quad_dominant", _quad_dominant)
+
+
 def process(original, target_tris=10_000, mode="QUADS", limits=None, samples=40_000):
     """Returns (object, report). report["passed"] is False when nothing met the limits;
     the object is then the closest attempt and must be shown as a failure."""
@@ -123,26 +130,20 @@ def process(original, target_tris=10_000, mode="QUADS", limits=None, samples=40_
     cleaning["passed"] = unexplained <= limits.lost_pct
     report["cleaning"] = cleaning
 
-    best = None
-    for group in STRATEGIES[mode]:
-        for name, build in group:
-            candidate, attempt = _try(name, build, base, target_tris, limits, samples)
-            report["attempts"].append(attempt)
-            if candidate is None:
-                continue
-            rank = (not attempt["passed"], attempt["shape"]["worst_p95"])
-            if best is None or rank < best[2]:
-                if best:
-                    bpy.data.objects.remove(best[0])
-                best = (candidate, attempt, rank)
-            else:
-                bpy.data.objects.remove(candidate)
-        if best and best[1]["passed"]:
-            break
+    best = _Best(base, target_tris, limits, samples, report["attempts"])
+    if mode == "QUADS":
+        _run_quads(best)
+    else:
+        best.run("triangles", _triangles)
     bpy.data.objects.remove(base)
-    if best is None:
+    if best.object is None:
         raise remesh.RemeshError("every strategy failed: " + "; ".join(a["error"] for a in report["attempts"]))
-    result, chosen, _ = best
+    result, chosen = best.object, best.attempt
+    if chosen["strategy"] == "quad_dominant":
+        first = report["attempts"][0]
+        hopeless = "shape" not in first or first.get("hopeless")
+        # MORE_TRIS: a larger budget may give pure quads. USE_TRIS: this model is thin all over.
+        report["hint"] = "USE_TRIS" if hopeless or target_tris >= 80_000 else "MORE_TRIS"
     result.name = f"{original.name}_SK"
     report.update(passed=chosen["passed"] and cleaning["passed"], strategy=chosen["strategy"],
                   problems=chosen["problems"],
