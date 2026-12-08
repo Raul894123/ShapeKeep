@@ -12,7 +12,7 @@ import numpy as np
 from mathutils import Vector
 from mathutils.bvhtree import BVHTree
 
-from . import remesh
+from . import clean, metrics, remesh
 
 
 class Surface:
@@ -114,7 +114,7 @@ def inflate(base, quad_size, girth=0.9, rounds=20):
     return fat
 
 
-def _places(result, fat, base, quad_size):
+def _places(result, fat, base, quad_size, sheet=1.2):
     """For every vertex of result, the spots on base it may belong to, as (position, distance)."""
     mesh = fat.data
     mesh.calc_loop_triangles()
@@ -134,7 +134,8 @@ def _places(result, fat, base, quad_size):
         for loc, _, index, dist in sorted(options, key=lambda h: h[3]):
             corners = tris[index]
             spot = _carry(loc, fat_co[corners], base_co[corners])
-            if all(np.linalg.norm(spot - other) > quad_size * 0.5 for other, _ in found):
+            # Closer spots are the same piece of surface, and the nearest of them is already in the list.
+            if all(np.linalg.norm(spot - other) > quad_size * sheet for other, _ in found):
                 found.append((spot, dist))
                 if len(found) == 12:
                     break
@@ -266,6 +267,83 @@ def surface_area(obj):
     return float(areas.sum())
 
 
+def _snap_bmesh(verts, surface, reach):
+    for v in verts:
+        v.normal_update()
+        hit = surface.tree.find_nearest(v.co, reach)
+        if hit[0] is None:
+            continue
+        if hit[1].dot(v.normal) < 0:
+            same = [h for h in surface.tree.find_nearest_range(v.co, reach * 0.5) if h[1].dot(v.normal) > 0.3]
+            if not same:
+                continue
+            hit = min(same, key=lambda h: h[3])
+        v.co = hit[0]
+
+
+def solid_faces(obj, surface, quad_size):
+    """Faces on parts several quads thick; the rest are strands and edges where cutting would do harm."""
+    centers = np.empty(len(obj.data.polygons) * 3, np.float32)
+    obj.data.polygons.foreach_get("center", centers)
+    centers = centers.reshape(-1, 3)
+    hits = [surface.tree.find_nearest(Vector(p)) for p in centers]
+    points, under = np.array([h[0][:] for h in hits]), np.array([h[1][:] for h in hits])
+    return _thickness(surface, points, under, quad_size * 4) > quad_size * 3
+
+
+def patch(obj, base, surface, diagonal, quad_size, grow=1):
+    """Cut out tangled spots on solid parts, close the holes and shape the new faces after the base.
+    Returns the number of faces replaced."""
+    solid = solid_faces(obj, surface, quad_size)
+    bad = metrics.tangled_faces(base, obj, even=True) & solid
+    if not bad.any():
+        return 0
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.faces.ensure_lookup_table()
+    remove = {bm.faces[i] for i in np.flatnonzero(bad)}
+    for _ in range(grow):
+        remove |= {f for face in list(remove) for v in face.verts for f in v.link_faces if solid[f.index]}
+    lengths = sorted(e.calc_length() for e in bm.edges)
+    usual = lengths[len(lengths) // 2]
+    before = len(bm.faces)
+    bmesh.ops.delete(bm, geom=list(remove), context="FACES")
+    # A vertex that touches the hole from two sides would make the rim cross itself.
+    for _ in range(6):
+        pinched = [v for v in bm.verts if sum(e.is_boundary for e in v.link_edges) > 2]
+        if not pinched:
+            break
+        bmesh.ops.delete(bm, geom=list({f for v in pinched for f in v.link_faces}), context="FACES")
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
+    replaced = before - len(bm.faces)
+    rim = [e for e in bm.edges if e.is_boundary]
+    made = bmesh.ops.holes_fill(bm, edges=rim, sides=0)["faces"] if rim else []
+    made = bmesh.ops.triangulate(bm, faces=made, ngon_method="BEAUTY")["faces"] if made else []
+    inside, new = set(made), []
+    for _ in range(6):
+        big = [f for f in inside if f.calc_area() > usual * usual * 0.8]
+        if not big:
+            break
+        poked = bmesh.ops.poke(bm, faces=big)
+        new += poked["verts"]
+        inside = {f for f in inside if f.is_valid} | set(poked["faces"])
+        _snap_bmesh(poked["verts"], surface, diagonal * 0.02)
+        for _ in range(2):
+            flip = [e for e in {e for f in inside for e in f.edges} if len(e.link_faces) == 2 and all(f in inside for f in e.link_faces)]
+            turned = bmesh.ops.beautify_fill(bm, faces=list(inside), edges=flip, method="ANGLE")["geom"]
+            inside = {f for f in inside if f.is_valid} | {f for f in turned if isinstance(f, bmesh.types.BMFace) and f.is_valid}
+            for v in new:
+                v.co = sum((e.other_vert(v).co for e in v.link_edges), Vector()) / len(v.link_edges)
+            _snap_bmesh(new, surface, diagonal * 0.02)
+    inside = list(inside)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
+    bmesh.ops.join_triangles(bm, faces=inside, angle_face_threshold=0.8, angle_shape_threshold=1.2)
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+    return replaced
+
+
 def magnify(co, places, size, power):
     """Enlarge the space around the given places, like a lens, so more quads land there.
     Everything further away only shifts outwards, so nothing folds or overlaps."""
@@ -293,7 +371,7 @@ def merge_places(places, size, most=8):
     return [g[0] / g[1] for g in sorted(groups, key=lambda g: -g[1])[:most]]
 
 
-def even_quads(base, target_tris, diagonal, girth=0.9, places=(), power=2.0, smooth=5):
+def even_quads(base, target_tris, diagonal, girth=0.9, places=(), power=2.0, smooth=5, seed=0):
     """QuadriFlow on a copy where thin parts are fattened and the given places enlarged, carried back to base."""
     fat = remesh.duplicate(base, "SK_lens")
     if len(places):
@@ -308,7 +386,7 @@ def even_quads(base, target_tris, diagonal, girth=0.9, places=(), power=2.0, smo
     for _ in range(3):
         candidate = remesh.duplicate(fat, "SK_even_quads")
         try:
-            remesh.quadriflow(candidate, request)
+            remesh.quadriflow(candidate, request, seed=seed)
         except remesh.RemeshError:
             bpy.data.objects.remove(candidate)
             if work:
@@ -329,7 +407,13 @@ def even_quads(base, target_tris, diagonal, girth=0.9, places=(), power=2.0, smo
     deflate(work, fat, base, quad_size)
     bpy.data.objects.remove(fat)
     fill_holes(work)
-    relax(work, Surface(base), diagonal, smooth, 0.4)
+    surface = Surface(base)
+    relax(work, surface, diagonal, smooth, 0.4)
+    for grow in (1, 2, 2, 3):
+        if not patch(work, base, surface, diagonal, quad_size, grow):
+            break
+    clean.repair(work, diagonal, hole_sides=0)
+    relax(work, surface, diagonal, 2, 0.3)
     fit(work, base, diagonal)
     return work
 

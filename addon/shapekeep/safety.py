@@ -1,0 +1,105 @@
+"""Checks for everything that arrives from outside: paths, settings and files named by an AI assistant.
+
+No bpy here: the MCP server imports this too. See SECURITY.md for what is and is not covered.
+"""
+import json
+import os
+import urllib.parse
+
+INPUT_TYPES = (".glb", ".gltf", ".fbx", ".obj", ".stl", ".ply", ".blend")
+OUTPUT_TYPES = (".glb", ".fbx", ".blend")
+MODES = ("QUADS", "TRIS")
+TEXTURE_SIZES = (0, 1024, 2048, 4096)
+TRIS_RANGE = (200, 1_000_000)
+MAX_INPUT_BYTES = 4 * 1024 ** 3
+
+
+class Refused(ValueError):
+    pass
+
+
+def local_path(path):
+    """Absolute path on this computer. Opening a network path on Windows sends the user's
+    login hash to that server, so an assistant must never be talked into it."""
+    if not isinstance(path, str) or not path.strip() or "\0" in path:
+        raise Refused("the path is empty or broken")
+    if path.replace("\\", "/").startswith("//") or "://" in path:
+        raise Refused("network paths are not allowed; copy the file to this computer first")
+    full = os.path.abspath(os.path.expanduser(path))
+    for candidate in (full, os.path.realpath(full)):
+        plain = candidate.replace("\\", "/")
+        if plain.startswith("//") and not plain.startswith("//?/") or plain.upper().startswith("//?/UNC"):
+            raise Refused("network paths are not allowed; copy the file to this computer first")
+    return full
+
+
+def input_file(path):
+    full = local_path(path)
+    if os.path.splitext(full)[1].lower() not in INPUT_TYPES:
+        raise Refused("unsupported file type; use one of " + ", ".join(INPUT_TYPES))
+    if not os.path.isfile(full):
+        raise Refused(f"file not found: {full}")
+    if os.path.getsize(full) > MAX_INPUT_BYTES:
+        raise Refused("the file is larger than 4 GB")
+    if full.lower().endswith(".gltf"):
+        _check_gltf(full)
+    return full
+
+
+def _check_gltf(path):
+    """A .gltf names its other files. They must be embedded or lie next to it."""
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        uris = [part.get("uri") for key in ("buffers", "images") for part in data.get(key, [])]
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise Refused("the .gltf file is broken") from exc
+    for uri in uris:
+        if uri is None or str(uri).startswith("data:"):
+            continue
+        plain = urllib.parse.unquote(str(uri)).replace("\\", "/")
+        if plain.startswith("/") or ":" in plain or ".." in plain.split("/"):
+            raise Refused(f"the .gltf file points outside its own folder: {uri}")
+
+
+def output_file(path):
+    full = local_path(path)
+    if os.path.splitext(full)[1].lower() not in OUTPUT_TYPES:
+        raise Refused("output must end in .glb, .fbx or .blend")
+    if os.path.lexists(full):
+        raise Refused(f"{full} already exists; choose another name")
+    if not os.path.isdir(os.path.dirname(full)):
+        raise Refused("the output folder does not exist")
+    return full
+
+
+def settings(target_tris, mode, texture_size):
+    """The same values, checked. JSON callers can send anything, whatever the tool schema says."""
+    if isinstance(target_tris, bool) or not isinstance(target_tris, int) or not TRIS_RANGE[0] <= target_tris <= TRIS_RANGE[1]:
+        raise Refused("target_tris must be a whole number from {} to {}".format(*TRIS_RANGE))
+    if mode not in MODES:
+        raise Refused("mode must be QUADS or TRIS")
+    if isinstance(texture_size, bool) or texture_size not in TEXTURE_SIZES:
+        raise Refused("texture_size must be 0, 1024, 2048 or 4096")
+    return {"target_tris": target_tris, "mode": mode, "texture_size": texture_size}
+
+
+def blender_program(path):
+    """path if it looks like a Blender program on this computer, else None."""
+    try:
+        full = local_path(path)
+    except Refused:
+        return None
+    return full if os.path.isfile(full) and os.path.basename(full).lower().startswith("blender") else None
+
+
+def write_private(path, text):
+    """Write a file only this user can read."""
+    folder = os.path.dirname(path)
+    os.makedirs(folder, mode=0o700, exist_ok=True)
+    temporary = f"{path}.{os.getpid()}.tmp"
+    if os.path.lexists(temporary):
+        os.remove(temporary)
+    with os.fdopen(os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as handle:
+        handle.write(text)
+    os.replace(temporary, path)

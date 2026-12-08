@@ -11,7 +11,7 @@ import threading
 
 import bpy
 
-from . import jobs, scene_jobs
+from . import jobs, safety, scene_jobs
 
 _requests = queue.Queue()
 _server = None
@@ -19,12 +19,12 @@ _token = ""
 
 
 class _Handler(socketserver.StreamRequestHandler):
-    timeout = 60
+    timeout = 5  # for reading the request; the answer may take longer
 
     def handle(self):
         try:
             request = json.loads(self.rfile.readline(65536))
-            if not secrets.compare_digest(str(request.get("token", "")), _token):
+            if not secrets.compare_digest(str(request.get("token", "")).encode(), _token.encode()):
                 return
         except (ValueError, OSError, AttributeError):
             return
@@ -34,7 +34,10 @@ class _Handler(socketserver.StreamRequestHandler):
             answer = reply.get(timeout=50)
         except queue.Empty:
             answer = {"ok": False, "error": "Blender is busy"}
-        self.wfile.write(json.dumps(answer).encode() + b"\n")
+        try:
+            self.wfile.write(json.dumps(answer).encode() + b"\n")
+        except OSError:
+            pass  # the other side hung up
 
 
 class _Server(socketserver.ThreadingTCPServer):
@@ -50,7 +53,8 @@ def _start(request):
     obj = bpy.context.view_layer.objects.get(request["object"])
     if obj is None:
         raise RuntimeError(f"no object named {request['object']!r}")
-    return scene_jobs.start(obj, int(request["target_tris"]), request["mode"], int(request["texture_size"])).status()
+    checked = safety.settings(request["target_tris"], request["mode"], request["texture_size"])
+    return scene_jobs.start(obj, **checked).status()
 
 
 def _status(_):
@@ -85,19 +89,20 @@ def start():
     _token = secrets.token_hex(24)
     _server = _Server(("127.0.0.1", 0), _Handler)
     threading.Thread(target=_server.serve_forever, daemon=True).start()
-    os.makedirs(os.path.dirname(jobs.STATE_FILE), exist_ok=True)
-    with open(jobs.STATE_FILE, "w", encoding="utf-8") as handle:
-        json.dump({"port": _server.server_address[1], "token": _token, "blender": bpy.app.binary_path}, handle)
+    safety.write_private(jobs.STATE_FILE, json.dumps({"port": _server.server_address[1], "token": _token, "blender": bpy.app.binary_path}))
 
 
 def stop():
-    global _server
+    global _server, _token
     if not _server:
         return
     _server.shutdown()
     _server.server_close()
-    _server = None
     try:
-        os.remove(jobs.STATE_FILE)
-    except OSError:
+        with open(jobs.STATE_FILE, encoding="utf-8") as handle:
+            mine = json.load(handle).get("token") == _token
+        if mine:  # another Blender may have taken over since
+            os.remove(jobs.STATE_FILE)
+    except (OSError, ValueError):
         pass
+    _server, _token = None, ""

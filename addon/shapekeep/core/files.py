@@ -18,6 +18,9 @@ IMPORTERS = {
 def _append_blend(path):
     with bpy.data.libraries.load(path) as (source, target):
         target.objects = source.objects
+    for image in bpy.data.images:
+        if image.filepath.startswith("\\\\"):  # a texture on someone's server; loading it would contact them
+            image.filepath = ""
     for obj in target.objects:
         if obj:
             bpy.context.collection.objects.link(obj)

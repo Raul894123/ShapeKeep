@@ -5,15 +5,15 @@ import bpy
 
 from . import clean, metrics, quads, remesh
 
-WORKING_TRIS = 150_000
+WORKING_TRIS = 200_000
 
 
 class Limits:
     """Largest acceptable shape loss: distances as a fraction of the diagonal, lost_pct in percent."""
-    def __init__(self, p95=0.003, region=0.003, lost_pct=0.1):
-        self.p95, self.region, self.lost_pct = p95, region, lost_pct
+    def __init__(self, p95=0.003, region=0.003, lost_pct=0.1, folded_pct=0.2):
+        self.p95, self.region, self.lost_pct, self.folded_pct = p95, region, lost_pct, folded_pct
 
-    def problems(self, shape, gaps):
+    def problems(self, shape, gaps, folds):
         """What is wrong with a result, and where. Empty when the shape was kept."""
         found = []
         lost = max(shape["original_to_result"]["lost_pct"], shape["result_to_original"]["lost_pct"])
@@ -24,19 +24,21 @@ class Limits:
         if shape["worst_region"]["mean"] > self.region:
             found.append({"problem": "a small area changed shape", "value": shape["worst_region"]["mean"],
                           "where": shape["worst_region"]["center"]})
+        if folds["area_pct"] > self.folded_pct:
+            found.append({"problem": "the mesh is folded or torn", "value": folds["area_pct"], "where": folds["places"][0]})
         if gaps["filled_regions"]:
             found.append({"problem": "neighbouring parts fused together", "value": gaps["filled_regions"], "where": gaps["center"]})
         return found
 
 
-QUAD_ROUNDS = 5
+QUAD_ROUNDS = 4
 HOPELESS_PLACES = 25
 HOPELESS_LOSS = 4.0  # percent of the surface; enlarging a few places cannot repair more than this
 
 
-def _quads(base, target_tris, places=()):
+def _quads(base, target_tris, places=(), seed=0):
     diagonal = metrics.bbox_diagonal(base)
-    return quads.even_quads(base, target_tris, diagonal, places=quads.merge_places(places, diagonal * 0.03))
+    return quads.even_quads(base, target_tris, diagonal, places=quads.merge_places(places, diagonal * 0.03), seed=seed)
 
 
 def _quad_dominant(base, target_tris):
@@ -62,10 +64,11 @@ def _try(name, build, base, target_tris, limits, samples):
         return None, attempt
     shape = metrics.compare(base, candidate, samples)
     gaps = metrics.filled_gaps(base, candidate, samples)
-    problems = limits.problems(shape, gaps)
+    folds = metrics.folds(base, candidate, even=name == "even_quads")
+    problems = limits.problems(shape, gaps, folds)
     if shape["topology"]["open_edges"] > metrics.topology(base)["open_edges"]:
         problems.append({"problem": "new holes appeared", "value": shape["topology"]["open_edges"]})
-    attempt.update(shape=shape, gaps=gaps, problems=problems, passed=not problems,
+    attempt.update(shape=shape, gaps=gaps, folds=folds, problems=problems, passed=not problems,
                    seconds=round(time.time() - started, 1))
     return candidate, attempt
 
@@ -98,8 +101,8 @@ class _Best:
 def _run_quads(best):
     """Even quads first. Each retry enlarges the places where the earlier ones damaged the shape."""
     places = []
-    for _ in range(QUAD_ROUNDS):
-        attempt = best.run("even_quads", lambda base, tris: _quads(base, tris, places=places))
+    for seed in range(QUAD_ROUNDS):
+        attempt = best.run("even_quads", lambda base, tris: _quads(base, tris, places, seed))
         if best.passed or "shape" not in attempt:
             break
         wrong = attempt["shape"]["bad_places"] + attempt["gaps"]["places"]

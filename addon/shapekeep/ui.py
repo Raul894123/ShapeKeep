@@ -3,13 +3,14 @@ from bpy.app.translations import pgettext_iface as _
 
 from . import bridge, scene_jobs
 
-PRESETS = {"MOBILE": (5_000, 1024), "GAME": (20_000, 2048), "RENDER": (80_000, 4096)}
+PRESETS = {"MOBILE": (5_000, 1024), "GAME": (20_000, 2048), "CHARACTER": (40_000, 2048), "RENDER": (80_000, 4096)}
 
 
 class ShapeKeepSettings(bpy.types.PropertyGroup):
     preset: bpy.props.EnumProperty(name="Preset", default="GAME", items=[
         ("MOBILE", "Mobile game", "5,000 triangles, 1K textures"),
         ("GAME", "PC game", "20,000 triangles, 2K textures"),
+        ("CHARACTER", "Character", "40,000 triangles, 2K textures. Enough for even quads on hair and fingers"),
         ("RENDER", "Render", "80,000 triangles, 4K textures"),
         ("CUSTOM", "Custom", "Choose the numbers yourself")])
     mode: bpy.props.EnumProperty(name="Mesh", default="QUADS", items=[
@@ -126,6 +127,7 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
         if report["strategy"] == "quad_dominant":
             column.label(text="Pure quads lost details,", icon="INFO")
             column.label(text="so a mixed mesh was used")
+            column.label(text="More triangles may give quads" if report.get("hint") == "MORE_TRIS" else "Try the Triangles mode instead")
         specks = report["cleaning"]["specks_removed"]
         if specks:
             column.label(text=_("Floating bits removed: {}").format(specks), translate=False)
@@ -135,7 +137,8 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
 CLASSES = (ShapeKeepSettings, SHAPEKEEP_OT_run, SHAPEKEEP_OT_cancel, SHAPEKEEP_OT_compare, SHAPEKEEP_OT_bridge, SHAPEKEEP_PT_panel)
 
 _RU = {
-    "Preset": "Пресет", "Mobile game": "Мобильная игра", "PC game": "Игра на ПК", "Render": "Рендер", "Custom": "Свои настройки",
+    "Preset": "Пресет", "Mobile game": "Мобильная игра", "PC game": "Игра на ПК", "Render": "Рендер", "Character": "Персонаж",
+    "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки",
     "Quads": "Квады", "Triangles": "Треугольники", "Textures": "Текстуры", "None": "Нет",
     "Make it light": "Облегчить модель", "Cancel": "Отмена", "Before / After": "До / После", "AI control": "Управление через ИИ",
     "Working: {} s": "Считаю: {} с", "Failed": "Не получилось",

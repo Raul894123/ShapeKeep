@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "shapekeep"
-version = "0.1.0"
+version = "0.2.0"
 name = "ShapeKeep"
 tagline = "Make huge AI-generated models light without losing shape"
 maintainer = "ShapeKeep"

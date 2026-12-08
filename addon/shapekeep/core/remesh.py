@@ -45,7 +45,7 @@ def decimate(obj, target_tris):
     _apply(obj, mod)
 
 
-def quadriflow(obj, target_faces):
+def quadriflow(obj, target_faces, seed=0):
     activate(obj)
     before = len(obj.data.polygons)
     # Blender refuses meshes with edges shorter than 0.0001 units, so work at a large scale.
@@ -53,7 +53,7 @@ def quadriflow(obj, target_faces):
     obj.data.transform(Matrix.Scale(1000.0 / size, 4))
     try:
         status = bpy.ops.object.quadriflow_remesh(
-            mode="FACES", target_faces=target_faces, seed=0,
+            mode="FACES", target_faces=target_faces, seed=seed,
             use_preserve_sharp=False, use_preserve_boundary=False,
             use_mesh_symmetry=False, smooth_normals=False)
     except RuntimeError as exc:

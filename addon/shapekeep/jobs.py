@@ -1,6 +1,7 @@
 """Start and follow worker processes. No bpy here: the MCP server imports this too."""
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import time
@@ -23,7 +24,7 @@ class Job:
         flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         with open(self.log_path, "wb") as log:
             self.process = subprocess.Popen(
-                [blender, "--background", "--factory-startup", "--python", os.path.join(HERE, "worker.py"), "--", job_path],
+                [blender, "--background", "--factory-startup", "--disable-autoexec", "--offline-mode", "--python", os.path.join(HERE, "worker.py"), "--", job_path],
                 stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
 
     @property
@@ -53,3 +54,8 @@ class Job:
             self.process.kill()
             self.process.wait()
         self.answer = self.answer or {"ok": False, "error": reason}
+
+    def discard(self):
+        """Stop the job and delete its temporary files."""
+        self.cancel()
+        shutil.rmtree(self.folder, ignore_errors=True)
