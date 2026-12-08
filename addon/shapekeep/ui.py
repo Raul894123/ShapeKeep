@@ -128,6 +128,9 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
             column.label(text="Pure quads lost details,", icon="INFO")
             column.label(text="so a mixed mesh was used")
             column.label(text="More triangles may give quads" if report.get("hint") == "MORE_TRIS" else "Try the Triangles mode instead")
+        if report.get("coarse_thin_parts"):
+            column.label(text="Thin parts came out rough:", icon="INFO")
+            column.label(text="take more triangles")
         specks = report["cleaning"]["specks_removed"]
         if specks:
             column.label(text=_("Floating bits removed: {}").format(specks), translate=False)
@@ -139,6 +142,7 @@ CLASSES = (ShapeKeepSettings, SHAPEKEEP_OT_run, SHAPEKEEP_OT_cancel, SHAPEKEEP_O
 _RU = {
     "Preset": "Пресет", "Mobile game": "Мобильная игра", "PC game": "Игра на ПК", "Render": "Рендер", "Character": "Персонаж",
     "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки",
+    "Thin parts came out rough:": "Тонкие детали вышли грубыми:", "take more triangles": "возьми больше треугольников",
     "Quads": "Квады", "Triangles": "Треугольники", "Textures": "Текстуры", "None": "Нет",
     "Make it light": "Облегчить модель", "Cancel": "Отмена", "Before / After": "До / После", "AI control": "Управление через ИИ",
     "Working: {} s": "Считаю: {} с", "Failed": "Не получилось",

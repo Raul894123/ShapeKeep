@@ -4,6 +4,7 @@ Distances are fractions of the original's bounding-box diagonal, so 0.01 means 1
 """
 import numpy as np
 from mathutils import Vector
+from mathutils.bvhtree import BVHTree
 
 LOST_THRESHOLD = 0.01
 REGION_SIZE = 0.015
@@ -11,6 +12,11 @@ REGION_MIN_SAMPLES = 8
 REGION_LIMIT = 0.003
 STRETCHED = 10.0
 MAX_PLACES = 40
+THIN_CELL = 0.0075
+THIN_PART = 0.1
+THIN_FLOOR = 0.0006
+THIN_SHARE = 0.25
+THIN_MIN_HITS = 4
 
 
 def _geometry(obj):
@@ -140,6 +146,48 @@ def filled_gaps(original, result, samples=40000, seed=2, widest=0.02, narrowest=
         report["center"] = [float(c) for c in middles[index == worst].mean(axis=0)]
         report["places"] = [middles[index == i].mean(axis=0).tolist() for i in np.flatnonzero(closed)[:MAX_PLACES]]
     return report
+
+
+def _tree(obj):
+    co, tris = _geometry(obj)
+    return BVHTree.FromPolygons(co.tolist(), tris.tolist(), all_triangles=True)
+
+
+def thin_damage(original, result, samples=120_000, seed=3, share=THIN_SHARE, floor=THIN_FLOOR, part=THIN_PART):
+    """Places where the surface moved by a visible part of the thickness of what it belongs to.
+
+    A fingertip can lose a quarter of itself while moving less than a thousandth of the figure's height, so limits
+    tied to the size of the model miss it. Both directions: what was cut off and what sticks out.
+    Needs outward normals on the original, and both meshes in the same space.
+    Returns the report and every damaged point."""
+    diag = bbox_diagonal(original)
+    thickest = diag * 0.04
+    source, made = _tree(original), _tree(result)
+    places, spots_hit, flagged, total = [], [], 0, 0
+    for backward in (False, True):
+        points, normals = sample_surface(result if backward else original, samples // 2, seed + backward)
+        bad = np.zeros(len(points), bool)
+        for i, (p, n) in enumerate(zip(points, normals)):
+            p, n = Vector(p), Vector(n)
+            loc, normal, _, dist = (source if backward else made).find_nearest(p)
+            if loc is None or dist < diag * floor:
+                bad[i] = loc is None
+                continue
+            if backward:
+                p, n = loc, normal
+            hit = source.ray_cast(p - n * diag * 1e-5, -n, thickest)
+            bad[i] = dist > part * (hit[3] if hit[0] is not None else thickest)
+        cells = np.floor(points / (diag * THIN_CELL)).astype(np.int64)
+        _, index, count = np.unique(cells, axis=0, return_inverse=True, return_counts=True)
+        index = index.ravel()
+        hits = np.bincount(index, bad)
+        spots = np.flatnonzero((hits >= THIN_MIN_HITS) & (hits > count * share))
+        places += [(hits[i], points[(index == i) & bad].mean(axis=0).tolist()) for i in spots]
+        spots_hit.append(points[np.isin(index, spots) & bad])
+        flagged, total = flagged + int(bad.sum()), total + len(bad)
+    places.sort(key=lambda p: -p[0])
+    report = {"regions": len(places), "area_pct": flagged / total * 100, "places": [p for _, p in places[:MAX_PLACES]]}
+    return report, np.concatenate(spots_hit)
 
 
 def tangled_faces(original, result, even=False):

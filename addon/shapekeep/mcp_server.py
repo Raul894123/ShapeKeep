@@ -148,7 +148,8 @@ TOOLS = dict([
     _tool(get_report, "Wait for a job and get its report. If report.passed is false the shape was damaged; report.problems says how and where (model coordinates): try TRIS or a higher target_tris. "
                       "Distances are fractions of the model's diagonal; original_to_result.lost_pct is the share of the original surface that vanished. "
                       "strategy quad_dominant means even quads damaged the shape and a mixed mesh was used; see shape.topology.quad_pct. "
-                      "Then report.hint says what to do: MORE_TRIS means a higher target_tris may give quads (characters with hair need about 40000), USE_TRIS means mode TRIS suits this model better. "
+                      "Then report.hint says what to do: MORE_TRIS means a higher target_tris may give quads (not guaranteed: models with thin strands such as hair often stay mixed), USE_TRIS means mode TRIS suits this model better. "
+                      "coarse_thin_parts counts places where thin parts (ropes, hair) moved by a visible part of their thickness; above 0, offer a higher target_tris. "
                       "A QUADS job can take up to 10 minutes; keep calling this.",
           {"job_id": _JOB, "wait_seconds": {"type": "integer", "default": 30, "maximum": MAX_WAIT}}, ["job_id"]),
     _tool(get_preview, "Pictures of a finished job: original on the left, result on the right. Always look at them before calling a result good.", {"job_id": _JOB}, ["job_id"]),

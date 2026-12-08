@@ -15,6 +15,9 @@ from mathutils.bvhtree import BVHTree
 from . import clean, metrics, remesh
 
 
+REFINE_ROUNDS = 2  # more rounds add faces without repairing more
+
+
 class Surface:
     """Nearest-point queries that do not jump to the far side of a thin part."""
     def __init__(self, obj):
@@ -347,6 +350,31 @@ def patch(obj, base, surface, diagonal, quad_size, grow=1):
     return replaced
 
 
+def refine(obj, base, surface, diagonal, points, grow=1):
+    """Split the faces at the given points in four and lay them on the surface again. Returns the faces added."""
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.faces.ensure_lookup_table()
+    tree = BVHTree.FromBMesh(bm)
+    chosen = {bm.faces[tree.find_nearest(Vector(p))[2]] for p in points}
+    for _ in range(grow):
+        chosen |= {f for face in list(chosen) for v in face.verts for f in v.link_faces}
+    before, old = len(bm.faces), set(bm.verts)
+    bmesh.ops.subdivide_edges(bm, edges=list({e for f in chosen for e in f.edges}), cuts=1, use_grid_fill=True)
+    wide = [f for f in bm.faces if len(f.verts) > 4]
+    if wide:
+        made = bmesh.ops.triangulate(bm, faces=wide)["faces"]
+        bmesh.ops.join_triangles(bm, faces=made, angle_face_threshold=0.8, angle_shape_threshold=1.2)
+    _snap_bmesh([v for v in bm.verts if v not in old], surface, diagonal * 0.01)
+    added = len(bm.faces) - before
+    bm.to_mesh(obj.data)
+    bm.free()
+    obj.data.update()
+    relax(obj, surface, diagonal, 2, 0.3)
+    fit(obj, base, diagonal)
+    return added
+
+
 def usual_size(obj, target_tris):
     """Side of one quad when target_tris / 2 equal quads cover obj."""
     return (surface_area(obj) / (target_tris / 2)) ** 0.5
@@ -423,5 +451,10 @@ def even_quads(base, target_tris, diagonal, girth=0.9, places=(), power=2.0, smo
     clean.repair(work, diagonal, hole_sides=0)
     relax(work, surface, diagonal, 2, 0.3)
     fit(work, base, diagonal)
+    for _ in range(REFINE_ROUNDS):
+        _, points = metrics.thin_damage(base, work)
+        if not len(points):
+            break
+        refine(work, base, surface, diagonal, points)
     return work
 

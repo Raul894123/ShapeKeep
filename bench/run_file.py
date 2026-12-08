@@ -13,7 +13,7 @@ with open(stem + "_job.json", "w", encoding="utf-8") as f: json.dump(job, f)
 if os.path.exists(job["report"]): os.remove(job["report"])
 t = time.time()
 with open(stem + "_log.txt", "wb") as log:
-    p = subprocess.run([BLENDER, "--background", "--factory-startup", "--python", os.path.join(HERE, "..", "addon", "shapekeep", "worker.py"), "--", stem + "_job.json"],
+    p = subprocess.run([BLENDER, "--background", "--factory-startup", "--disable-autoexec", "--offline-mode", "--python", os.path.join(HERE, "..", "addon", "shapekeep", "worker.py"), "--", stem + "_job.json"],
                        stdout=log, stderr=subprocess.STDOUT, timeout=1800)
 if not os.path.exists(job["report"]):
     print("NO REPORT", p.returncode, open(stem + "_log.txt", encoding="utf-8", errors="replace").read()[-1500:]); sys.exit(1)
@@ -24,6 +24,6 @@ print(tag, mode, "PASSED" if r["passed"] else "FAILED", r["strategy"], r["input"
 print("  cleaning", {k: v for k, v in r["cleaning"].items() if k != "shape"}, "lost", r["cleaning"]["shape"]["original_to_result"]["lost_pct"])
 for x in r["attempts"]:
     if x.get("error"): print("  try", x["strategy"], "ERR", x["error"][:200]); continue
-    q = x["shape"]; print(f"  try {x['strategy']} ok={x['passed']} tris={q['topology']['tris']} quads={q['topology']['quad_pct']:.0f}% p95={q['worst_p95']*100:.3f}% max={q['worst_max']*100:.2f}% region={q['worst_region']['mean']*100:.3f}% lost={q['original_to_result']['lost_pct']:.3f}/{q['result_to_original']['lost_pct']:.3f} gaps={x['gaps']['filled_regions']} folds={x['folds']['area_pct']:.3f}/{x['folds']['thin_pct']:.3f}% open={q['topology']['open_edges']} {x['seconds']}s")
+    q = x["shape"]; print(f"  try {x['strategy']} ok={x['passed']} tris={q['topology']['tris']} quads={q['topology']['quad_pct']:.0f}% p95={q['worst_p95']*100:.3f}% max={q['worst_max']*100:.2f}% region={q['worst_region']['mean']*100:.3f}% lost={q['original_to_result']['lost_pct']:.3f}/{q['result_to_original']['lost_pct']:.3f} gaps={x['gaps']['filled_regions']} thin={x['thin']['regions']} folds={x['folds']['area_pct']:.3f}/{x['folds']['thin_pct']:.3f}% open={q['topology']['open_edges']} {x['seconds']}s")
     for pr in x["problems"]: print("      ", pr)
 print("  bake", r.get("bake"), "warn", r["warnings"], "out MB", round(os.path.getsize(job["output"]) / 1e6, 1))

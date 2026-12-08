@@ -34,6 +34,7 @@ class Limits:
 
 QUAD_ROUNDS = 4
 HOPELESS_PLACES = 25
+HOPELESS_THIN = 10  # left after the local repair
 HOPELESS_LOSS = 4.0  # percent of the surface; enlarging a few places cannot repair more than this
 
 
@@ -69,10 +70,15 @@ def _try(name, build, base, target_tris, limits, samples):
     if name == "even_quads":
         solid = quads.solid_faces(candidate, quads.Surface(base), quads.usual_size(base, target_tris))
     folds = metrics.folds(base, candidate, solid)
+    thin, _ = metrics.thin_damage(base, candidate)
     problems = limits.problems(shape, gaps, folds)
+    # Only for even quads, because a better mesh can replace them. Reduced triangles are the closest there is
+    # for a budget, so there the user is told instead.
+    if name == "even_quads" and thin["regions"]:
+        problems.append({"problem": "thin parts lost their shape", "value": thin["regions"], "where": thin["places"][0]})
     if shape["topology"]["open_edges"] > metrics.topology(base)["open_edges"]:
         problems.append({"problem": "new holes appeared", "value": shape["topology"]["open_edges"]})
-    attempt.update(shape=shape, gaps=gaps, folds=folds, problems=problems, passed=not problems,
+    attempt.update(shape=shape, gaps=gaps, folds=folds, thin=thin, problems=problems, passed=not problems,
                    seconds=round(time.time() - started, 1))
     return candidate, attempt
 
@@ -109,8 +115,12 @@ def _run_quads(best):
         attempt = best.run("even_quads", lambda base, tris: _quads(base, tris, places, seed))
         if best.passed:
             break
-        wrong = attempt["shape"]["bad_places"] + attempt["gaps"]["places"] if "shape" in attempt else []
-        attempt["hopeless"] = "shape" not in attempt or len(wrong) > HOPELESS_PLACES or             attempt["shape"]["original_to_result"]["lost_pct"] > HOPELESS_LOSS
+        wrong = []
+        if "shape" in attempt:
+            wrong = attempt["shape"]["bad_places"] + attempt["gaps"]["places"] + attempt["thin"]["places"]
+        attempt["hopeless"] = ("shape" not in attempt or len(wrong) > HOPELESS_PLACES
+                               or attempt["thin"]["regions"] > HOPELESS_THIN
+                               or attempt["shape"]["original_to_result"]["lost_pct"] > HOPELESS_LOSS)
         if attempt["hopeless"]:
             # One bad start can be bad luck, two mean the model does not suit this method.
             misses += 1
@@ -153,6 +163,7 @@ def process(original, target_tris=10_000, mode="QUADS", limits=None, samples=40_
         hopeless = all(a.get("hopeless") for a in report["attempts"][:-1])
         # MORE_TRIS: a larger budget may give pure quads. USE_TRIS: this model is thin all over.
         report["hint"] = "USE_TRIS" if hopeless or target_tris >= 80_000 else "MORE_TRIS"
+    report["coarse_thin_parts"] = chosen["thin"]["regions"]
     result.name = f"{original.name}_SK"
     report.update(passed=chosen["passed"] and cleaning["passed"], strategy=chosen["strategy"],
                   problems=chosen["problems"],
