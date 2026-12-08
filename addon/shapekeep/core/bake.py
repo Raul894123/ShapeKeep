@@ -1,25 +1,17 @@
-"""Unwrap the result and transfer the original's look onto it with Cycles."""
+"""Transfer the original's look onto the result with Cycles.
+
+A single ray distance cannot suit a whole model: short rays miss where the result sits inside the original,
+long rays start behind a neighbouring hair strand and pick up the wrong surface. So the model is baked with
+several distances, and every texel keeps the hit that is nearest to its own position.
+"""
 import bpy
+import numpy as np
 
-from . import metrics, remesh
+from . import metrics, remesh, unwrap
 
-# Principled input -> (image suffix, colour space)
-CHANNELS = {
-    "Base Color": ("basecolor", "sRGB"),
-    "Roughness": ("roughness", "Non-Color"),
-    "Metallic": ("metallic", "Non-Color"),
-}
-
-
-def unwrap(obj, texture_size):
-    while obj.data.uv_layers:
-        obj.data.uv_layers.remove(obj.data.uv_layers[0])
-    obj.data.uv_layers.new(name="UVMap")
-    remesh.activate(obj)
-    bpy.ops.object.mode_set(mode="EDIT")
-    bpy.ops.mesh.select_all(action="SELECT")
-    bpy.ops.uv.smart_project(angle_limit=1.15, margin_method="FRACTION", island_margin=4 / texture_size)
-    bpy.ops.object.mode_set(mode="OBJECT")
+MARGIN = 16
+# Cage distances as multiples of the largest deviation between the two meshes.
+PASSES = (0.35, 1.1, 3.0)
 
 
 def _principled(material):
@@ -28,22 +20,182 @@ def _principled(material):
     return next((n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
 
 
-def _emission_copy(material, channel):
-    """The material, showing one Principled input as plain light so it bakes unlit."""
-    copy = material.copy()
-    tree, shader = copy.node_tree, _principled(copy)
-    if shader is None:
-        return copy
-    source = shader.inputs[channel]
-    emission = tree.nodes.new("ShaderNodeEmission")
+def _socket_color(tree, shader, name):
+    """A socket that carries one Principled input, whether it is linked or a plain value."""
+    source = shader.inputs[name]
     if source.is_linked:
-        tree.links.new(source.links[0].from_socket, emission.inputs["Color"])
+        return source.links[0].from_socket
+    node = tree.nodes.new("ShaderNodeRGB")
+    value = source.default_value
+    node.outputs[0].default_value = tuple(value) if hasattr(value, "__len__") else (value, value, value, 1)
+    return node.outputs[0]
+
+
+def _emission_copy(material, kind):
+    """The material, showing plain data as light: 'color', 'surface' (R roughness, G metallic) or 'position'."""
+    copy = material.copy() if material else bpy.data.materials.new("SK_empty")
+    copy.use_nodes = True
+    tree, shader = copy.node_tree, _principled(copy)
+    emission = tree.nodes.new("ShaderNodeEmission")
+    if kind == "position":
+        position = tree.nodes.new("ShaderNodeNewGeometry")
+        tree.links.new(position.outputs["Position"], emission.inputs["Color"])
+    elif shader is None:
+        emission.inputs["Color"].default_value = (0.8, 0.8, 0.8, 1) if kind == "color" else (0.5, 0, 0, 1)
+    elif kind == "color":
+        tree.links.new(_socket_color(tree, shader, "Base Color"), emission.inputs["Color"])
     else:
-        value = source.default_value
-        emission.inputs["Color"].default_value = tuple(value) if channel == "Base Color" else (value, value, value, 1)
-    for output in [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL"]:
+        combine = tree.nodes.new("ShaderNodeCombineColor")
+        tree.links.new(_socket_color(tree, shader, "Roughness"), combine.inputs[0])
+        tree.links.new(_socket_color(tree, shader, "Metallic"), combine.inputs[1])
+        tree.links.new(combine.outputs[0], emission.inputs["Color"])
+    outputs = [n for n in tree.nodes if n.type == "OUTPUT_MATERIAL"] or [tree.nodes.new("ShaderNodeOutputMaterial")]
+    for output in outputs:
         tree.links.new(emission.outputs[0], output.inputs["Surface"])
     return copy
+
+
+class _Shown:
+    """Temporarily replaces an object's materials with emission copies."""
+    def __init__(self, obj, kind):
+        self.obj, self.kind = obj, kind
+
+    def __enter__(self):
+        if not self.obj.material_slots:
+            self.obj.data.materials.append(None)
+        self.saved = [(slot.link, slot.material) for slot in self.obj.material_slots]
+        self.made = [_emission_copy(material, self.kind) for _, material in self.saved]
+        for slot, material in zip(self.obj.material_slots, self.made):
+            slot.link = "OBJECT"  # overrides the slot without copying a huge mesh
+            slot.material = material
+
+    def __exit__(self, *_):
+        for slot, (link, material) in zip(self.obj.material_slots, self.saved):
+            slot.material = None
+            slot.link = link
+            slot.material = material
+        for material in self.made:
+            bpy.data.materials.remove(material)
+
+
+def _target(obj, image):
+    """Every material of obj bakes into image."""
+    for slot in obj.material_slots:
+        tree = slot.material.node_tree
+        for node in tree.nodes:
+            node.select = False
+        node = tree.nodes.new("ShaderNodeTexImage")
+        node.image, node.select = image, True
+        tree.nodes.active = node
+
+
+def _pixels(image, channels):
+    raw = np.empty(len(image.pixels), np.float32)
+    image.pixels.foreach_get(raw)
+    return raw.reshape(-1, 4)[:, :channels].copy()
+
+
+def _bake(original, result, image, kind, samples, distance=None):
+    bpy.context.scene.cycles.samples = samples
+    remesh.activate(result)
+    original.hide_set(False)
+    original.hide_render = False
+    if distance is None:
+        original.hide_render = True
+        bpy.ops.object.bake(type=kind, margin=0, use_clear=True)
+        original.hide_render = False
+        return
+    original.select_set(True)
+    bpy.context.view_layer.objects.active = result
+    bpy.ops.object.bake(type=kind, use_selected_to_active=True, cage_extrusion=distance, max_ray_distance=0.0,
+                        margin=0, use_clear=True)
+
+
+def _spread(layers, filled, size, steps):
+    """Copy known texels outwards into unknown ones, a step at a time, for every layer at once."""
+    filled = filled.copy()
+    frontier = np.flatnonzero(filled)
+    for _ in range(steps):
+        y, x = frontier // size, frontier % size
+        grown = []
+        for dy, dx in ((0, 1), (0, -1), (1, 0), (-1, 0)):
+            ny, nx = y + dy, x + dx
+            inside = (ny >= 0) & (ny < size) & (nx >= 0) & (nx < size)
+            source, target = frontier[inside], (ny * size + nx)[inside]
+            new = ~filled[target]
+            source, target = source[new], target[new]
+            target, first = np.unique(target, return_index=True)
+            for layer in layers:
+                layer[target] = layer[source[first]]
+            filled[target] = True
+            grown.append(target)
+        frontier = np.concatenate(grown)
+        if not len(frontier):
+            break
+    return filled
+
+
+def _store(name, pixels, size, colorspace, filled):
+    """A packed PNG image from texel rows; unused space gets the average so mipmaps do not darken the edges."""
+    pixels[~filled] = pixels[filled].mean(axis=0) if filled.any() else 0.0
+    image = bpy.data.images.new(name, size, size, alpha=False)
+    image.colorspace_settings.name = colorspace
+    full = np.ones((size * size, 4), np.float32)
+    full[:, :pixels.shape[1]] = pixels
+    if pixels.shape[1] == 1:
+        full[:, 1] = full[:, 2] = pixels[:, 0]
+    image.pixels.foreach_set(full.ravel())
+    image.update()
+    image.pack()
+    # The FBX exporter names embedded textures after this path; without it they get no extension.
+    image.filepath_raw = f"//{name}.png"
+    return image
+
+
+def _collect(original, result, size, spread):
+    """Best colour, surface and normal per texel, the texels that belong to the model, and the share without a hit."""
+    flat = bpy.data.images.new("SK_bake", size, size, alpha=False)
+    flat.colorspace_settings.name = "Non-Color"
+    exact = bpy.data.images.new("SK_bake_float", size, size, alpha=True, float_buffer=True)
+    exact.colorspace_settings.name = "Non-Color"
+    rgb = bpy.data.images.new("SK_bake_rgb", size, size, alpha=False)
+    rgb.colorspace_settings.name = "sRGB"
+    try:
+        with _Shown(result, "position"):
+            _target(result, exact)
+            _bake(original, result, exact, "EMIT", 1)
+            own = _pixels(exact, 4)
+        inside = own[:, 3] > 0.5
+        own = own[:, :3]
+        nearest = np.full(size * size, np.inf, np.float32)
+        color, surface, normal = (np.zeros((size * size, n), np.float32) for n in (3, 2, 3))
+        for factor in PASSES:
+            distance = spread * factor
+            _target(result, exact)
+            with _Shown(original, "position"):
+                _bake(original, result, exact, "EMIT", 1, distance)
+            hit = _pixels(exact, 4)
+            away = np.linalg.norm(hit[:, :3] - own, axis=1)
+            away[hit[:, 3] < 0.5] = np.inf
+            del hit
+            better = inside & (away < nearest * 0.8)
+            if not better.any():
+                continue
+            nearest[better] = away[better]
+            for kind, image, store in (("color", rgb, color), ("surface", flat, surface)):
+                _target(result, image)
+                with _Shown(original, kind):
+                    _bake(original, result, image, "EMIT", 4, distance)
+                store[better] = _pixels(image, store.shape[1])[better]
+            _target(result, flat)
+            _bake(original, result, flat, "NORMAL", 8, distance)
+            normal[better] = _pixels(flat, 3)[better]
+    finally:
+        for image in (flat, exact, rgb):
+            bpy.data.images.remove(image)
+    good = inside & (nearest < spread * 3.5)
+    missed = 1.0 - good.sum() / max(1, inside.sum())
+    return color, surface, normal, good, float(missed)
 
 
 def _result_material(obj):
@@ -51,81 +203,42 @@ def _result_material(obj):
     material.use_nodes = True
     obj.data.materials.clear()
     obj.data.materials.append(material)
-    for polygon in obj.data.polygons:
-        polygon.material_index = 0
+    obj.data.polygons.foreach_set("material_index", np.zeros(len(obj.data.polygons), np.int32))
     return material
 
 
-def _image_node(material, name, size, colorspace):
-    image = bpy.data.images.new(name, size, size, alpha=False)
-    image.colorspace_settings.name = colorspace
-    node = material.node_tree.nodes.new("ShaderNodeTexImage")
-    node.image = image
-    return node
-
-
-def _bake(scene, original, result, node, kind, distance, size):
-    tree = result.data.materials[0].node_tree
-    for other in tree.nodes:
-        other.select = False
-    node.select = True
-    tree.nodes.active = node
-    remesh.activate(result)
-    original.hide_set(False)
-    original.hide_render = False
-    original.select_set(True)
-    scene.cycles.samples = 8 if kind == "NORMAL" else 4
-    bpy.ops.object.bake(type=kind, use_selected_to_active=True, cage_extrusion=distance,
-                        max_ray_distance=distance * 2, margin=max(4, size // 128), use_clear=True)
-    node.image.pack()
-    # The FBX exporter names embedded textures after this path; without it they get no extension.
-    node.image.filepath_raw = f"//{node.image.name}.png"
-
-
 def transfer(original, result, texture_size=2048, worst_max=0.005):
-    """Bakes normal, base colour, roughness and metallic. Returns the list of baked maps."""
+    """Unwraps result and bakes normal, base colour, roughness and metallic onto it. Returns a report."""
     scene = bpy.context.scene
     engine = scene.render.engine
     scene.render.engine = "CYCLES"
-    distance = metrics.bbox_diagonal(original) * min(0.02, max(0.004, worst_max * 1.5))
-    for polygon in result.data.polygons:
-        polygon.use_smooth = True
-    unwrap(result, texture_size)
+    result.data.polygons.foreach_set("use_smooth", np.ones(len(result.data.polygons), bool))
+    uv = unwrap.unwrap(result, texture_size)
     material = _result_material(result)
-    tree, shader = material.node_tree, _principled(material)
-    baked = []
+    spread = metrics.bbox_diagonal(original) * min(0.02, max(0.0008, worst_max))
+    has_material = any(slot.material for slot in original.material_slots)
+    color, surface, normal, good, missed = _collect(original, result, texture_size, spread)
+    filled = _spread([color, surface, normal], good, texture_size, MARGIN * texture_size // 2048 + 4)
 
-    node = _image_node(material, f"{result.name}_normal", texture_size, "Non-Color")
-    _bake(scene, original, result, node, "NORMAL", distance, texture_size)
-    normal_map = tree.nodes.new("ShaderNodeNormalMap")
-    links = [(node.outputs["Color"], normal_map.inputs["Color"]), (normal_map.outputs[0], shader.inputs["Normal"])]
-    baked.append("normal")
-
-    color_node = node
-    saved = [(slot.link, slot.material) for slot in original.material_slots]
-    if any(m for _, m in saved):
-        for channel, (suffix, colorspace) in CHANNELS.items():
-            temporary = []
-            for slot, (_, source) in zip(original.material_slots, saved):
-                if source:
-                    temporary.append(_emission_copy(source, channel))
-                    slot.link = "OBJECT"  # overrides the slot without copying a huge mesh
-                    slot.material = temporary[-1]
-            try:
-                node = _image_node(material, f"{result.name}_{suffix}", texture_size, colorspace)
-                _bake(scene, original, result, node, "EMIT", distance, texture_size)
-            finally:
-                for slot, (link, source) in zip(original.material_slots, saved):
-                    slot.link = link
-                    slot.material = source
-                for copy in temporary:
-                    bpy.data.materials.remove(copy)
-            links.append((node.outputs["Color"], shader.inputs[channel]))
-            if channel == "Base Color":
-                color_node = node
-            baked.append(suffix)
-    for a, b in links:
-        tree.links.new(a, b)
-    tree.nodes.active = color_node  # what the viewport shows in texture mode
+    tree = material.node_tree
+    for node in [n for n in tree.nodes if n.type == "TEX_IMAGE"]:
+        tree.nodes.remove(node)
+    shader = _principled(material)
+    maps = {"normal": (normal, "Non-Color", None)}
+    if has_material:
+        maps["basecolor"] = (color, "sRGB", "Base Color")
+        maps["roughness"] = (surface[:, :1], "Non-Color", "Roughness")
+        maps["metallic"] = (surface[:, 1:2], "Non-Color", "Metallic")
+    for suffix, (pixels, colorspace, socket) in maps.items():
+        node = tree.nodes.new("ShaderNodeTexImage")
+        node.image = _store(f"{result.name}_{suffix}", pixels.copy(), texture_size, colorspace, filled)
+        if socket:
+            tree.links.new(node.outputs["Color"], shader.inputs[socket])
+        else:
+            bump = tree.nodes.new("ShaderNodeNormalMap")
+            tree.links.new(node.outputs["Color"], bump.inputs["Color"])
+            tree.links.new(bump.outputs[0], shader.inputs["Normal"])
+        if socket == "Base Color" or not has_material:
+            tree.nodes.active = node  # what the viewport shows in texture mode
     scene.render.engine = engine
-    return baked
+    return {"maps": list(maps), "uv": uv, "texels_without_source_pct": round(missed * 100, 3)}

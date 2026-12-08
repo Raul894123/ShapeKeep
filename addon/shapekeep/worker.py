@@ -47,8 +47,8 @@ def run(job):
             bpy.context.scene.render.engine = "CYCLES"
             device = _use_gpu()
             worst = report["shape"]["result_to_original"]["max"]
-            maps = bake.transfer(original, result, int(job["texture_size"]), worst)
-            report["bake"] = {"maps": maps, "device": device, "seconds": round(time.time() - t, 1)}
+            report["bake"] = bake.transfer(original, result, int(job["texture_size"]), worst)
+            report["bake"].update(device=device, seconds=round(time.time() - t, 1))
         files.save(result, job["output"])
         report["output"] = job["output"]
         if job["output"].lower().endswith(".fbx") and job.get("texture_size"):
