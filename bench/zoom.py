@@ -29,7 +29,7 @@ cd = bpy.data.cameras.new("c"); cd.type = "ORTHO"; cd.ortho_scale = size; cd.cli
 cam = bpy.data.objects.new("c", cd); cam.location = c + view * 5; cam.rotation_euler = rot.to_euler(); sc.collection.objects.link(cam); sc.camera = cam
 for i, f in enumerate(a[:2]):
     before = set(bpy.data.objects)
-    bpy.ops.import_scene.gltf(filepath=os.path.abspath(f))
+    (bpy.ops.import_scene.fbx if f.lower().endswith('.fbx') else bpy.ops.import_scene.gltf)(filepath=os.path.abspath(f))
     new = [o for o in bpy.data.objects if o not in before]
     for o in list(new):
         if wire and o.type == "MESH":

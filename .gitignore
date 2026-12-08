@@ -14,3 +14,4 @@ bench/heavy/
 *_log.txt
 results.jsonl
 .claude/
+bench/profile/

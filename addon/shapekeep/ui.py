@@ -10,7 +10,7 @@ class ShapeKeepSettings(bpy.types.PropertyGroup):
     preset: bpy.props.EnumProperty(name="Preset", default="GAME", items=[
         ("MOBILE", "Mobile game", "5,000 triangles, 1K textures"),
         ("GAME", "PC game", "20,000 triangles, 2K textures"),
-        ("CHARACTER", "Character", "40,000 triangles, 2K textures. Enough for even quads on hair and fingers"),
+        ("CHARACTER", "Character", "40,000 triangles, 2K textures. Keeps hair and fingers"),
         ("RENDER", "Render", "80,000 triangles, 4K textures"),
         ("CUSTOM", "Custom", "Choose the numbers yourself")])
     mode: bpy.props.EnumProperty(name="Mesh", default="QUADS", items=[

@@ -10,6 +10,7 @@ import numpy as np
 from . import metrics, remesh, unwrap
 
 MARGIN = 16
+TILE = 2048
 # Cage distances as multiples of the largest deviation between the two meshes.
 PASSES = (0.35, 1.1, 3.0)
 
@@ -136,14 +137,14 @@ def _spread(layers, filled, size, steps):
 
 
 def _store(name, pixels, size, colorspace, filled):
-    """A packed PNG image from texel rows; unused space gets the average so mipmaps do not darken the edges."""
-    pixels[~filled] = pixels[filled].mean(axis=0) if filled.any() else 0.0
+    """A packed PNG image from texel rows of bytes; unused space gets the average so mipmaps do not darken the edges."""
+    pixels[~filled] = np.rint(pixels[filled].mean(axis=0)) if filled.any() else 0
     image = bpy.data.images.new(name, size, size, alpha=False)
     image.colorspace_settings.name = colorspace
     full = np.ones((size * size, 4), np.float32)
-    full[:, :pixels.shape[1]] = pixels
+    full[:, :pixels.shape[1]] = pixels / np.float32(255)
     if pixels.shape[1] == 1:
-        full[:, 1] = full[:, 2] = pixels[:, 0]
+        full[:, 1] = full[:, 2] = full[:, 0]
     image.pixels.foreach_set(full.ravel())
     image.update()
     image.pack()
@@ -152,50 +153,97 @@ def _store(name, pixels, size, colorspace, filled):
     return image
 
 
+class _Tiles:
+    """Shows one square of the texture at a time, by enlarging the UVs so that it fills the whole image.
+    Baking 4096 at once needs about 10 GB and makes a computer with 8 GB swap for minutes."""
+    def __init__(self, obj, size):
+        self.layer, self.count, self.size = obj.data.uv_layers.active, max(1, size // TILE), size
+        self.uv = np.empty(len(obj.data.loops) * 2, np.float32)
+        self.layer.uv.foreach_get("vector", self.uv)
+        self.mesh = obj.data
+
+    def _set(self, uv):
+        self.layer.uv.foreach_set("vector", uv.ravel())
+        self.mesh.update()
+
+    def __iter__(self):
+        """Yields the rows and columns of the square. The UVs are right again afterwards, also after an error."""
+        side = self.size // self.count
+        try:
+            for y in range(self.count):
+                for x in range(self.count):
+                    if self.count > 1:
+                        self._set(self.uv.reshape(-1, 2) * self.count - np.array([x, y], np.float32))
+                    yield slice(y * side, (y + 1) * side), slice(x * side, (x + 1) * side)
+        finally:
+            if self.count > 1:
+                self._set(self.uv)
+
+
+def _bytes(image, channels):
+    """The images are 8 bits deep, so nothing is lost."""
+    return np.rint(_pixels(image, channels) * 255).clip(0, 255).astype(np.uint8)
+
+
+def _collect_tile(original, result, images, spread):
+    """Best colour, surface and normal per texel, the distance of the hit, and the texels that belong to the model."""
+    flat, exact, rgb = images
+    with _Shown(result, "position"):
+        _target(result, exact)
+        _bake(original, result, exact, "EMIT", 1)
+        own = _pixels(exact, 4)
+    inside = own[:, 3] > 0.5
+    own = own[:, :3]
+    nearest = np.full(len(own), np.inf, np.float32)
+    color, surface, normal = (np.zeros((len(own), n), np.uint8) for n in (3, 2, 3))
+    for factor in PASSES if inside.any() else ():
+        distance = spread * factor
+        _target(result, exact)
+        with _Shown(original, "position"):
+            _bake(original, result, exact, "EMIT", 1, distance)
+        hit = _pixels(exact, 4)
+        away = np.linalg.norm(hit[:, :3] - own, axis=1)
+        away[hit[:, 3] < 0.5] = np.inf
+        del hit
+        better = inside & (away < nearest * 0.8)
+        if not better.any():
+            continue
+        nearest[better] = away[better]
+        for kind, image, store in (("color", rgb, color), ("surface", flat, surface)):
+            _target(result, image)
+            with _Shown(original, kind):
+                _bake(original, result, image, "EMIT", 4, distance)
+            store[better] = _bytes(image, store.shape[1])[better]
+        _target(result, flat)
+        _bake(original, result, flat, "NORMAL", 8, distance)
+        normal[better] = _bytes(flat, 3)[better]
+    return (color, surface, normal), nearest, inside
+
+
 def _collect(original, result, size, spread):
-    """Best colour, surface and normal per texel, the texels that belong to the model, and the share without a hit."""
-    flat = bpy.data.images.new("SK_bake", size, size, alpha=False)
+    """Colour, surface and normal per texel as bytes, the texels that have a source, and the share without one."""
+    tiles = _Tiles(result, size)
+    side = size // tiles.count
+    flat = bpy.data.images.new("SK_bake", side, side, alpha=False)
     flat.colorspace_settings.name = "Non-Color"
-    exact = bpy.data.images.new("SK_bake_float", size, size, alpha=True, float_buffer=True)
+    exact = bpy.data.images.new("SK_bake_float", side, side, alpha=True, float_buffer=True)
     exact.colorspace_settings.name = "Non-Color"
-    rgb = bpy.data.images.new("SK_bake_rgb", size, size, alpha=False)
+    rgb = bpy.data.images.new("SK_bake_rgb", side, side, alpha=False)
     rgb.colorspace_settings.name = "sRGB"
+    layers = [np.zeros((size, size, n), np.uint8) for n in (3, 2, 3)]
+    good, total = np.zeros((size, size), bool), 0
     try:
-        with _Shown(result, "position"):
-            _target(result, exact)
-            _bake(original, result, exact, "EMIT", 1)
-            own = _pixels(exact, 4)
-        inside = own[:, 3] > 0.5
-        own = own[:, :3]
-        nearest = np.full(size * size, np.inf, np.float32)
-        color, surface, normal = (np.zeros((size * size, n), np.float32) for n in (3, 2, 3))
-        for factor in PASSES:
-            distance = spread * factor
-            _target(result, exact)
-            with _Shown(original, "position"):
-                _bake(original, result, exact, "EMIT", 1, distance)
-            hit = _pixels(exact, 4)
-            away = np.linalg.norm(hit[:, :3] - own, axis=1)
-            away[hit[:, 3] < 0.5] = np.inf
-            del hit
-            better = inside & (away < nearest * 0.8)
-            if not better.any():
-                continue
-            nearest[better] = away[better]
-            for kind, image, store in (("color", rgb, color), ("surface", flat, surface)):
-                _target(result, image)
-                with _Shown(original, kind):
-                    _bake(original, result, image, "EMIT", 4, distance)
-                store[better] = _pixels(image, store.shape[1])[better]
-            _target(result, flat)
-            _bake(original, result, flat, "NORMAL", 8, distance)
-            normal[better] = _pixels(flat, 3)[better]
+        for rows, columns in tiles:
+            found, nearest, inside = _collect_tile(original, result, (flat, exact, rgb), spread)
+            for layer, part in zip(layers, found):
+                layer[rows, columns] = part.reshape(side, side, -1)
+            good[rows, columns] = (inside & (nearest < spread * 3.5)).reshape(side, side)
+            total += int(inside.sum())
     finally:
         for image in (flat, exact, rgb):
             bpy.data.images.remove(image)
-    good = inside & (nearest < spread * 3.5)
-    missed = 1.0 - good.sum() / max(1, inside.sum())
-    return color, surface, normal, good, float(missed)
+    color, surface, normal = (layer.reshape(size * size, -1) for layer in layers)
+    return color, surface, normal, good.ravel(), float(1.0 - good.sum() / max(1, total))
 
 
 def _result_material(obj):
