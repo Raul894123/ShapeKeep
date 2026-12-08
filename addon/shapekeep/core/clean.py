@@ -99,6 +99,32 @@ def defects(obj):
     return out
 
 
+def _fan_fill(bm, most_sides):
+    """Close simple holes that holes_fill skips, with a fan around a new vertex. Returns the number of faces."""
+    made, used = 0, set()
+    for start in [e for e in bm.edges if e.is_boundary]:
+        if start in used:
+            continue
+        loop = start.link_loops[0]
+        first, vert, edge, rim = loop.vert, loop.link_loop_next.vert, start, [(loop.link_loop_next.vert, loop.vert)]
+        used.add(start)
+        while vert is not first:
+            onward = [e for e in vert.link_edges if e.is_boundary and e is not edge]
+            if len(onward) != 1 or onward[0] in used:
+                break
+            edge = onward[0]
+            used.add(edge)
+            rim.append((edge.other_vert(vert), vert))
+            vert = edge.other_vert(vert)
+        if vert is not first or len(rim) < 3 or (most_sides and len(rim) > most_sides):
+            continue
+        center = bm.verts.new(sum((a.co for a, _ in rim), Vector()) / len(rim))
+        for a, b in rim:  # against the direction of the face on the other side, so normals agree
+            bm.faces.new((a, b, center))
+        made += len(rim)
+    return made
+
+
 def repair(obj, diagonal, speck_size=0.015, hole_sides=64):
     """Returns what was changed. Holes with more than hole_sides edges are left open on purpose."""
     bm = bmesh.new()
@@ -115,9 +141,13 @@ def repair(obj, diagonal, speck_size=0.015, hole_sides=64):
         open_edges = [e for e in bm.edges if e.is_boundary]
         filled = bmesh.ops.holes_fill(bm, edges=open_edges, sides=hole_sides)["faces"] if open_edges else []
         report["hole_faces_added"] += len(filled)
-        if filled:
-            bmesh.ops.triangulate(bm, faces=filled)
-        if not bad and not filled:
+        # A fan around a new centre adds no edge between old vertices, so it cannot clash with faces already there.
+        wide = [f for f in filled if len(f.verts) > 4]
+        if wide:
+            bmesh.ops.poke(bm, faces=wide)
+        fanned = 0 if bad or filled else _fan_fill(bm, hole_sides)
+        report["hole_faces_added"] += fanned
+        if not bad and not filled and not fanned:
             break
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     bm.to_mesh(obj.data)

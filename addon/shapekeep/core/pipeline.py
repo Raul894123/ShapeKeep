@@ -10,8 +10,9 @@ WORKING_TRIS = 200_000
 
 class Limits:
     """Largest acceptable shape loss: distances as a fraction of the diagonal, lost_pct in percent."""
-    def __init__(self, p95=0.003, region=0.003, lost_pct=0.1, folded_pct=0.2):
-        self.p95, self.region, self.lost_pct, self.folded_pct = p95, region, lost_pct, folded_pct
+    def __init__(self, p95=0.003, region=0.003, lost_pct=0.1, folded_pct=0.1, folded_thin_pct=0.3):
+        self.p95, self.region, self.lost_pct = p95, region, lost_pct
+        self.folded_pct, self.folded_thin_pct = folded_pct, folded_thin_pct
 
     def problems(self, shape, gaps, folds):
         """What is wrong with a result, and where. Empty when the shape was kept."""
@@ -24,8 +25,8 @@ class Limits:
         if shape["worst_region"]["mean"] > self.region:
             found.append({"problem": "a small area changed shape", "value": shape["worst_region"]["mean"],
                           "where": shape["worst_region"]["center"]})
-        if folds["area_pct"] > self.folded_pct:
-            found.append({"problem": "the mesh is folded or torn", "value": folds["area_pct"], "where": folds["places"][0]})
+        if folds["area_pct"] > self.folded_pct or folds["thin_pct"] > self.folded_thin_pct:
+            found.append({"problem": "the mesh is folded or torn", "value": folds["area_pct"] + folds["thin_pct"], "where": folds["places"][0]})
         if gaps["filled_regions"]:
             found.append({"problem": "neighbouring parts fused together", "value": gaps["filled_regions"], "where": gaps["center"]})
         return found
@@ -64,7 +65,10 @@ def _try(name, build, base, target_tris, limits, samples):
         return None, attempt
     shape = metrics.compare(base, candidate, samples)
     gaps = metrics.filled_gaps(base, candidate, samples)
-    folds = metrics.folds(base, candidate, even=name == "even_quads")
+    solid = None
+    if name == "even_quads":
+        solid = quads.solid_faces(candidate, quads.Surface(base), quads.usual_size(base, target_tris))
+    folds = metrics.folds(base, candidate, solid)
     problems = limits.problems(shape, gaps, folds)
     if shape["topology"]["open_edges"] > metrics.topology(base)["open_edges"]:
         problems.append({"problem": "new holes appeared", "value": shape["topology"]["open_edges"]})
@@ -100,17 +104,20 @@ class _Best:
 
 def _run_quads(best):
     """Even quads first. Each retry enlarges the places where the earlier ones damaged the shape."""
-    places = []
+    places, misses = [], 0
     for seed in range(QUAD_ROUNDS):
         attempt = best.run("even_quads", lambda base, tris: _quads(base, tris, places, seed))
-        if best.passed or "shape" not in attempt:
+        if best.passed:
             break
-        wrong = attempt["shape"]["bad_places"] + attempt["gaps"]["places"]
-        attempt["hopeless"] = not places and (len(wrong) > HOPELESS_PLACES or
-                                              attempt["shape"]["original_to_result"]["lost_pct"] > HOPELESS_LOSS)
+        wrong = attempt["shape"]["bad_places"] + attempt["gaps"]["places"] if "shape" in attempt else []
+        attempt["hopeless"] = "shape" not in attempt or len(wrong) > HOPELESS_PLACES or             attempt["shape"]["original_to_result"]["lost_pct"] > HOPELESS_LOSS
         if attempt["hopeless"]:
-            break
-        places = places + wrong
+            # One bad start can be bad luck, two mean the model does not suit this method.
+            misses += 1
+            if misses == 2:
+                break
+        else:
+            places = places + wrong
     if not best.passed:
         best.run("quad_dominant", _quad_dominant)
 
@@ -143,8 +150,7 @@ def process(original, target_tris=10_000, mode="QUADS", limits=None, samples=40_
         raise remesh.RemeshError("every strategy failed: " + "; ".join(a["error"] for a in report["attempts"]))
     result, chosen = best.object, best.attempt
     if chosen["strategy"] == "quad_dominant":
-        first = report["attempts"][0]
-        hopeless = "shape" not in first or first.get("hopeless")
+        hopeless = all(a.get("hopeless") for a in report["attempts"][:-1])
         # MORE_TRIS: a larger budget may give pure quads. USE_TRIS: this model is thin all over.
         report["hint"] = "USE_TRIS" if hopeless or target_tris >= 80_000 else "MORE_TRIS"
     result.name = f"{original.name}_SK"

@@ -9,7 +9,7 @@ LOST_THRESHOLD = 0.01
 REGION_SIZE = 0.015
 REGION_MIN_SAMPLES = 8
 REGION_LIMIT = 0.003
-TORN_EDGE = 5.0
+STRETCHED = 10.0
 MAX_PLACES = 40
 
 
@@ -145,7 +145,7 @@ def filled_gaps(original, result, samples=40000, seed=2, widest=0.02, narrowest=
 def tangled_faces(original, result, even=False):
     """One flag per face of result: it lies on the surface upside down, so the mesh doubles back on itself.
     Distances cannot see this. Needs outward normals on both meshes, and both in the same space.
-    even also flags faces stretched far beyond the usual size; only for meshes meant to have equal faces."""
+    even also flags faces many times longer than wide; only for meshes meant to have even faces."""
     mesh = result.data
     count = len(mesh.polygons)
     centers, normals = np.empty(count * 3, np.float32), np.empty(count * 3, np.float32)
@@ -161,24 +161,31 @@ def tangled_faces(original, result, even=False):
         co = np.empty(len(mesh.vertices) * 3, np.float32)
         mesh.vertices.foreach_get("co", co)
         length = np.linalg.norm(np.diff(co.reshape(-1, 3)[ends.reshape(-1, 2)], axis=1)[:, 0], axis=1)
-        loop_edge, sides = np.empty(len(mesh.loops), np.int32), np.empty(count, np.int32)
+        loop_edge, start = np.empty(len(mesh.loops), np.int32), np.empty(count, np.int32)
         mesh.loops.foreach_get("edge_index", loop_edge)
-        mesh.polygons.foreach_get("loop_total", sides)
-        torn = length > np.median(length) * TORN_EDGE
-        bad |= np.bincount(np.repeat(np.arange(count), sides), torn[loop_edge], minlength=count) > 0
+        mesh.polygons.foreach_get("loop_start", start)
+        sides = length[loop_edge]
+        bad |= np.maximum.reduceat(sides, start) > np.minimum.reduceat(sides, start) * STRETCHED
     return bad
 
 
-def folds(original, result, even=False):
+def folds(original, result, solid=None):
+    """Share of the surface that is tangled. solid flags the faces of an even mesh on thick parts: there the
+    check is strict, while in the thin parts (hair) a few folded faces do not show and are counted apart."""
     diag = bbox_diagonal(original)
     mesh = result.data
-    bad = tangled_faces(original, result, even)
+    bad = tangled_faces(original, result, even=solid is not None)
+    thin = np.zeros(len(bad), bool)
+    if solid is not None:
+        thin = tangled_faces(original, result) & ~solid
+        bad &= solid
     centers, areas = np.empty(len(bad) * 3, np.float32), np.empty(len(bad), np.float32)
     mesh.polygons.foreach_get("center", centers)
     mesh.polygons.foreach_get("area", areas)
-    centers = centers.reshape(-1, 3)[bad]
-    report = {"faces": int(bad.sum()), "area_pct": float(areas[bad].sum() / max(areas.sum(), 1e-20) * 100), "places": []}
-    if bad.any():
+    total = max(areas.sum(), 1e-20)
+    centers = centers.reshape(-1, 3)[bad | thin]
+    report = {"area_pct": float(areas[bad].sum() / total * 100), "thin_pct": float(areas[thin].sum() / total * 100), "places": []}
+    if len(centers):
         cells = np.floor(centers / (diag * REGION_SIZE)).astype(np.int64)
         _, index, size = np.unique(cells, axis=0, return_inverse=True, return_counts=True)
         index = index.ravel()

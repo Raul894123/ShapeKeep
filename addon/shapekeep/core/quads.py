@@ -291,37 +291,12 @@ def solid_faces(obj, surface, quad_size):
     return _thickness(surface, points, under, quad_size * 4) > quad_size * 3
 
 
-def patch(obj, base, surface, diagonal, quad_size, grow=1):
-    """Cut out tangled spots on solid parts, close the holes and shape the new faces after the base.
-    Returns the number of faces replaced."""
-    solid = solid_faces(obj, surface, quad_size)
-    bad = metrics.tangled_faces(base, obj, even=True) & solid
-    if not bad.any():
-        return 0
-    bm = bmesh.new()
-    bm.from_mesh(obj.data)
-    bm.faces.ensure_lookup_table()
-    remove = {bm.faces[i] for i in np.flatnonzero(bad)}
-    for _ in range(grow):
-        remove |= {f for face in list(remove) for v in face.verts for f in v.link_faces if solid[f.index]}
-    lengths = sorted(e.calc_length() for e in bm.edges)
-    usual = lengths[len(lengths) // 2]
-    before = len(bm.faces)
-    bmesh.ops.delete(bm, geom=list(remove), context="FACES")
-    # A vertex that touches the hole from two sides would make the rim cross itself.
+def _shape_hole(bm, hole, surface, diagonal):
+    """Replace one flat hole face by triangles about as large as those around it, lying on the surface."""
+    size = hole.calc_perimeter() / len(hole.verts)
+    inside, new = set(bmesh.ops.triangulate(bm, faces=[hole], ngon_method="BEAUTY")["faces"]), []
     for _ in range(6):
-        pinched = [v for v in bm.verts if sum(e.is_boundary for e in v.link_edges) > 2]
-        if not pinched:
-            break
-        bmesh.ops.delete(bm, geom=list({f for v in pinched for f in v.link_faces}), context="FACES")
-    bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
-    replaced = before - len(bm.faces)
-    rim = [e for e in bm.edges if e.is_boundary]
-    made = bmesh.ops.holes_fill(bm, edges=rim, sides=0)["faces"] if rim else []
-    made = bmesh.ops.triangulate(bm, faces=made, ngon_method="BEAUTY")["faces"] if made else []
-    inside, new = set(made), []
-    for _ in range(6):
-        big = [f for f in inside if f.calc_area() > usual * usual * 0.8]
+        big = [f for f in inside if f.calc_area() > size * size * 0.8]
         if not big:
             break
         poked = bmesh.ops.poke(bm, faces=big)
@@ -335,13 +310,46 @@ def patch(obj, base, surface, diagonal, quad_size, grow=1):
             for v in new:
                 v.co = sum((e.other_vert(v).co for e in v.link_edges), Vector()) / len(v.link_edges)
             _snap_bmesh(new, surface, diagonal * 0.02)
-    inside = list(inside)
+    return inside
+
+
+def patch(obj, base, surface, diagonal, quad_size, grow=1):
+    """Cut out tangled spots on solid parts, close the holes and shape the new faces after the base.
+    Returns the number of faces replaced."""
+    solid = solid_faces(obj, surface, quad_size)
+    bad = metrics.tangled_faces(base, obj, even=True) & solid
+    if not bad.any():
+        return 0
+    bm = bmesh.new()
+    bm.from_mesh(obj.data)
+    bm.faces.ensure_lookup_table()
+    remove = {bm.faces[i] for i in np.flatnonzero(bad)}
+    for _ in range(grow):
+        remove |= {f for face in list(remove) for v in face.verts for f in v.link_faces if solid[f.index]}
+    before = len(bm.faces)
+    bmesh.ops.delete(bm, geom=list(remove), context="FACES")
+    # A vertex that touches the hole from two sides would make the rim cross itself.
+    for _ in range(6):
+        pinched = [v for v in bm.verts if sum(e.is_boundary for e in v.link_edges) > 2]
+        if not pinched:
+            break
+        bmesh.ops.delete(bm, geom=list({f for v in pinched for f in v.link_faces}), context="FACES")
+    bmesh.ops.delete(bm, geom=[v for v in bm.verts if not v.link_faces], context="VERTS")
+    replaced = before - len(bm.faces)
+    rim = [e for e in bm.edges if e.is_boundary]
+    made = bmesh.ops.holes_fill(bm, edges=rim, sides=0)["faces"] if rim else []
+    inside = [f for hole in made for f in _shape_hole(bm, hole, surface, diagonal)]
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces[:])
     bmesh.ops.join_triangles(bm, faces=inside, angle_face_threshold=0.8, angle_shape_threshold=1.2)
     bm.to_mesh(obj.data)
     bm.free()
     obj.data.update()
     return replaced
+
+
+def usual_size(obj, target_tris):
+    """Side of one quad when target_tris / 2 equal quads cover obj."""
+    return (surface_area(obj) / (target_tris / 2)) ** 0.5
 
 
 def magnify(co, places, size, power):
@@ -379,9 +387,9 @@ def even_quads(base, target_tris, diagonal, girth=0.9, places=(), power=2.0, smo
         fat.data.vertices.foreach_set("co", magnify(co, places, diagonal * 0.02, power).astype(np.float32).ravel())
         fat.data.update()
     lens = fat
-    fat = inflate(lens, (surface_area(lens) / (target_tris / 2)) ** 0.5, girth)
+    fat = inflate(lens, usual_size(lens, target_tris), girth)
     bpy.data.objects.remove(lens)
-    quad_size = (surface_area(fat) / (target_tris / 2)) ** 0.5
+    quad_size = usual_size(fat, target_tris)
     request, work, miss = target_tris // 2, None, None
     for _ in range(3):
         candidate = remesh.duplicate(fat, "SK_even_quads")
