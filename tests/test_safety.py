@@ -23,7 +23,7 @@ class Paths(unittest.TestCase):
         return path
 
     def test_network_paths_are_refused(self):
-        for path in (r"\evil\share\a.glb", "//evil/share/a.glb", r"\?\UNC\evil\share\a.glb", "smb://evil/a.glb",
+        for path in (r"\\evil\share\a.glb", "//evil/share/a.glb", r"\\?\UNC\evil\share\a.glb", "smb://evil/a.glb",
                      "https://evil/a.glb", r"\/evil/share/a.glb"):
             for check in (safety.input_file, safety.output_file):
                 with self.assertRaises(safety.Refused, msg=path):
@@ -52,7 +52,7 @@ class Paths(unittest.TestCase):
     def test_gltf_cannot_point_elsewhere(self):
         def gltf(uri):
             return self.file("m.gltf", json.dumps({"buffers": [{"uri": uri}]}))
-        for uri in ("../../secret.bin", r"\evil\x.bin", "//evil/x.bin", "C:/x.bin", "file:///x.bin", "%2e%2e/x.bin", "/etc/passwd"):
+        for uri in ("../../secret.bin", r"\\evil\x.bin", "//evil/x.bin", "C:/x.bin", "file:///x.bin", "%2e%2e/x.bin", "/etc/passwd"):
             with self.assertRaises(safety.Refused, msg=uri):
                 safety.input_file(gltf(uri))
         for uri in ("m.bin", "textures/a b.png", "data:application/octet-stream;base64,AAAA"):
@@ -62,7 +62,7 @@ class Paths(unittest.TestCase):
 
     def test_blender_program(self):
         self.assertIsNone(safety.blender_program(self.file("calc.exe")))
-        self.assertIsNone(safety.blender_program(r"\evil\share\blender.exe"))
+        self.assertIsNone(safety.blender_program(r"\\evil\share\blender.exe"))
         self.assertTrue(safety.blender_program(self.file("blender.exe")))
 
     def test_private_file(self):
@@ -107,7 +107,7 @@ class Server(unittest.TestCase):
         self.assertEqual(len(answers), 3)
 
     def test_refusals(self):
-        for message in (self.call("process_model", path=r"\evil\s\a.glb", output="b.glb"), self.call("analyze_model", path="secrets.txt"),
+        for message in (self.call("process_model", path=r"\\evil\s\a.glb", output="b.glb"), self.call("analyze_model", path="secrets.txt"),
                         self.call("process_scene_object", object="Cube", mode="EVIL"), self.call("__import__", name="os"), {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": [1]},
                         self.call("list_scene_objects"), self.call("get_report", job_id="job99")):
             answer = self.ask(message)[0]["result"]

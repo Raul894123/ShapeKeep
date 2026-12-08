@@ -16,6 +16,7 @@ from . import clean, metrics, remesh
 
 
 REFINE_ROUNDS = 2  # more rounds add faces without repairing more
+REFINE_MOST = 60
 
 
 class Surface:
@@ -452,8 +453,9 @@ def even_quads(base, target_tris, diagonal, girth=0.9, places=(), power=2.0, smo
     relax(work, surface, diagonal, 2, 0.3)
     fit(work, base, diagonal)
     for _ in range(REFINE_ROUNDS):
-        _, points = metrics.thin_damage(base, work)
-        if not len(points):
+        damage, points = metrics.thin_damage(base, work)
+        # Widespread damage cannot be repaired locally, and trying would multiply the triangles.
+        if not 0 < damage["regions"] <= REFINE_MOST or remesh.tri_count(work) > target_tris * 1.15:
             break
         refine(work, base, surface, diagonal, points)
     return work
