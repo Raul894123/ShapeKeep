@@ -5,7 +5,7 @@ B = os.environ.get("BLENDER", r"C:\Program Files (x86)\Steam\steamapps\common\Bl
 src, out, engine, tris, tex = sys.argv[1:6]; mode = sys.argv[6] if len(sys.argv) > 6 else "TRIS"; lods = int(sys.argv[7]) if len(sys.argv) > 7 else 0; out = os.path.abspath(out); stem = os.path.splitext(out)[0]
 for f in os.listdir(os.path.dirname(out)):
     if f.startswith(os.path.basename(stem)): os.remove(os.path.join(os.path.dirname(out), f))
-job = {"input": os.path.abspath(src), "output": out, "preview": stem + ".png", "report": stem + "_report.json", "mode": mode, "lods": lods, "target_tris": int(tris), "texture_size": int(tex), "engine": engine, "detail_density": float(os.environ.get("SK_DENSITY", 4)), "symmetry": os.environ.get("SK_SYM", "OFF")}
+job = {"input": os.path.abspath(src), "output": out, "preview": stem + ".png", "report": stem + "_report.json", "mode": mode, "lods": lods, "target_tris": int(tris), "texture_size": int(tex), "engine": engine, "detail_density": float(os.environ.get("SK_DENSITY", 4)), "symmetry": os.environ.get("SK_SYM", "OFF"), "detail_spheres": json.loads(os.environ.get("SK_SPHERES", "null"))}
 json.dump(job, open(stem + "_job.json", "w", encoding="utf-8")); t = time.time()
 with open(stem + "_log.txt", "wb") as log:
     subprocess.run([B, "-b", "--factory-startup", "--disable-autoexec", "--offline-mode", "--python", os.path.join(HERE, "..", "addon", "shapekeep", "worker.py"), "--", stem + "_job.json"], stdout=log, stderr=log)

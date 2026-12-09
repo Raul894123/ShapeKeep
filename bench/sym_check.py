@@ -14,8 +14,8 @@ plane, rep = symmetry.choose(base, args[1] if len(args) > 1 else "AUTO"); print(
 if plane:
     r0 = remesh.duplicate(base, "r0"); remesh.decimate(r0, 20000)
     print("SYM plain p95", round(metrics.compare(o, r0, 20000)["worst_p95"] * 100, 4))
-    for settle in ((), ("snap",), ("snap", "fit"), ("snap", "relax", "fit")):
-        r = remesh.duplicate(r0, "r"); symmetry.make(r, base, plane, diag, settle)
+    for settle in ((), ("snap",), ("snap", "fit")):
+        r = remesh.duplicate(r0, "r"); symmetry.make(r, base, plane, diag, settle=settle)
         after = metrics.compare(o, r, 20000)
         print("SYM", settle, "p95", round(after["worst_p95"] * 100, 4), "region", round(after["worst_region"]["mean"] * 100, 3), "open", after["topology"]["open_edges"])
         bpy.data.objects.remove(r)

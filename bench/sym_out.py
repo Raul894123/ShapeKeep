@@ -9,3 +9,8 @@ for o in b.objects:
         bpy.context.collection.objects.link(o); d = metrics.bbox_diagonal(o); t = metrics.topology(o)
         print("OUTSYM", o.name, "faces", t["faces"], "quads%", round(t["quad_pct"], 1), "open", t["open_edges"],
               "mirrored verts (0.1% of size)", round(symmetry.mirrored_share(o, {"axis": axis, "center": float(center)}, d * 0.001) * 100, 1), "%")
+        if os.environ.get("SK_NEAR"):  # x,y,z,r: faces near that point and near its mirror image
+            x, y, z, r = map(float, os.environ["SK_NEAR"].split(","))
+            import numpy as np
+            c = np.array([p.center[:] for p in o.data.polygons])
+            print("OUTSYM near", int((np.linalg.norm(c - (x, y, z), axis=1) < r).sum()), "mirror", int((np.linalg.norm(c - (-x, y, z), axis=1) < r).sum()))
