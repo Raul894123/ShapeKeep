@@ -10,7 +10,7 @@ current = None
 
 
 class SceneJob:
-    def __init__(self, obj, target_tris, mode, texture_size):
+    def __init__(self, obj, **settings):
         self.source_name = obj.name
         self.state = "running"
         self.report = None
@@ -22,7 +22,7 @@ class SceneJob:
         self.job = jobs.Job(bpy.app.binary_path, {
             "input": source, "output": os.path.join(folder, "result.blend"),
             "preview": os.path.join(folder, "preview.png"),
-            "mode": mode, "target_tris": target_tris, "texture_size": texture_size}, folder)
+            **settings}, folder)
 
     def update(self):
         if self.state != "running":
@@ -80,7 +80,7 @@ def _export(obj, path):
             bpy.data.meshes.remove(baked)
 
 
-def start(obj, target_tris, mode, texture_size):
+def start(obj, **settings):
     global current
     if current and current.state == "running":
         raise RuntimeError("another job is still running")
@@ -89,7 +89,7 @@ def start(obj, target_tris, mode, texture_size):
     if obj.mode != "OBJECT":
         raise RuntimeError("leave Edit Mode first")
     discard()
-    current = SceneJob(obj, target_tris, mode, texture_size)
+    current = SceneJob(obj, **settings)
     return current
 
 

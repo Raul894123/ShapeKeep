@@ -17,11 +17,16 @@ class ShapeKeepSettings(bpy.types.PropertyGroup):
         ("QUADS", "Quads", "For characters, animation and further editing"),
         ("TRIS", "Triangles", "Most accurate. Best for props that do not bend")])
     target_tris: bpy.props.IntProperty(name="Triangles", default=20_000, min=200, max=1_000_000)
+    engine: bpy.props.EnumProperty(name="Engine", default="GLTF", items=[
+        ("GLTF", "Blender / Godot / glTF", "OpenGL normal map; roughness, metallic and AO packed in one ORM texture"),
+        ("UNREAL", "Unreal Engine", "DirectX normal map and an ORM texture; PNG files next to the model"),
+        ("UNITY", "Unity", "Metallic with smoothness in alpha, and a separate occlusion map; PNG files next to the model")])
     texture_size: bpy.props.EnumProperty(name="Textures", default="2048", items=[
         ("0", "None", "Shape only"), ("1024", "1K", ""), ("2048", "2K", ""), ("4096", "4K", "")])
 
     def resolved(self):
-        return PRESETS.get(self.preset) or (self.target_tris, int(self.texture_size))
+        tris, texture = PRESETS.get(self.preset) or (self.target_tris, int(self.texture_size))
+        return {"target_tris": tris, "mode": self.mode, "texture_size": texture, "engine": self.engine}
 
 
 class SHAPEKEEP_OT_run(bpy.types.Operator):
@@ -36,9 +41,8 @@ class SHAPEKEEP_OT_run(bpy.types.Operator):
 
     def execute(self, context):
         settings = context.scene.shapekeep
-        tris, texture = settings.resolved()
         try:
-            scene_jobs.start(context.object, tris, settings.mode, texture)
+            scene_jobs.start(context.object, **settings.resolved())
         except RuntimeError as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
@@ -96,6 +100,7 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
         if settings.preset == "CUSTOM":
             layout.prop(settings, "target_tris")
             layout.prop(settings, "texture_size")
+        layout.prop(settings, "engine")
         row = layout.row()
         row.scale_y = 1.8
         row.operator("shapekeep.run", icon="MOD_REMESH")
@@ -141,7 +146,7 @@ CLASSES = (ShapeKeepSettings, SHAPEKEEP_OT_run, SHAPEKEEP_OT_cancel, SHAPEKEEP_O
 
 _RU = {
     "Preset": "Пресет", "Mobile game": "Мобильная игра", "PC game": "Игра на ПК", "Render": "Рендер", "Character": "Персонаж",
-    "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки",
+    "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки", "Engine": "Движок",
     "Thin parts came out rough:": "Тонкие детали вышли грубыми:", "take more triangles": "возьми больше треугольников",
     "Quads": "Квады", "Triangles": "Треугольники", "Textures": "Текстуры", "None": "Нет",
     "Make it light": "Облегчить модель", "Cancel": "Отмена", "Before / After": "До / После", "AI control": "Управление через ИИ",

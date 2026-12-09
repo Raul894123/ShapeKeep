@@ -70,6 +70,39 @@ def load(path):
     return result, warnings
 
 
+def save_textures(names, output, engine):
+    """Write the baked images as PNG files next to output, if this engine wants them. Returns the paths."""
+    from .. import safety
+    paths = safety.texture_files(output, engine, 1)
+    wanted = {os.path.splitext(p)[0].rsplit("_", 1)[1]: p for p in paths}
+    written = []
+    for name in names:
+        path = wanted.get(name.rsplit("_", 1)[1])
+        if path:
+            bpy.data.images[name].save(filepath=path)
+            written.append(path)
+    return written
+
+
+def _direct_normals(obj):
+    """The FBX exporter only follows an image linked straight into a Normal Map node, but a DirectX map is shown
+    in Blender through nodes that flip green. Link it straight for the export; returns the links to restore."""
+    undo = []
+    for slot in obj.material_slots:
+        tree = slot.material.node_tree if slot.material and slot.material.node_tree else None
+        for bump in [n for n in tree.nodes if n.type == "NORMAL_MAP"] if tree else ():
+            link = bump.inputs["Color"].links[0] if bump.inputs["Color"].is_linked else None
+            if not link or link.from_node.type != "COMBINE_COLOR":
+                continue
+            images = [n for n in tree.nodes if n.type == "TEX_IMAGE" and any(
+                l.to_node.type == "SEPARATE_COLOR" and any(m.to_node == link.from_node for m in l.to_node.outputs[0].links)
+                for l in n.outputs["Color"].links)]
+            if images:
+                undo.append((tree, link.from_socket, bump.inputs["Color"]))
+                tree.links.new(images[0].outputs["Color"], bump.inputs["Color"])
+    return undo
+
+
 def save(obj, path):
     extension = os.path.splitext(path)[1].lower()
     if extension == ".blend":
@@ -79,6 +112,11 @@ def save(obj, path):
     if extension == ".glb":
         bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True, export_tangents=False)
     elif extension == ".fbx":
-        bpy.ops.export_scene.fbx(filepath=path, use_selection=True, path_mode="COPY", embed_textures=True)
+        undo = _direct_normals(obj)
+        try:
+            bpy.ops.export_scene.fbx(filepath=path, use_selection=True, path_mode="COPY", embed_textures=True)
+        finally:
+            for tree, source, target in undo:
+                tree.links.new(source, target)
     else:
         raise ValueError(f"unsupported output type: {extension}")

@@ -9,6 +9,10 @@ import urllib.parse
 INPUT_TYPES = (".glb", ".gltf", ".fbx", ".obj", ".stl", ".ply", ".blend")
 OUTPUT_TYPES = (".glb", ".fbx", ".blend")
 MODES = ("QUADS", "TRIS")
+ENGINES = ("GLTF", "UNREAL", "UNITY")
+# Every texture a job may write next to its model, by engine.
+TEXTURES = {"GLTF": ("basecolor", "normal", "orm"), "UNREAL": ("basecolor", "normal", "orm"),
+            "UNITY": ("basecolor", "normal", "metallicsmoothness", "occlusion")}
 TEXTURE_SIZES = (0, 1024, 2048, 4096)
 TRIS_RANGE = (200, 1_000_000)
 MAX_INPUT_BYTES = 4 * 1024 ** 3
@@ -73,7 +77,7 @@ def output_file(path):
     return full
 
 
-def settings(target_tris, mode, texture_size):
+def settings(target_tris, mode, texture_size, engine="GLTF"):
     """The same values, checked. JSON callers can send anything, whatever the tool schema says."""
     if isinstance(target_tris, bool) or not isinstance(target_tris, int) or not TRIS_RANGE[0] <= target_tris <= TRIS_RANGE[1]:
         raise Refused("target_tris must be a whole number from {} to {}".format(*TRIS_RANGE))
@@ -81,7 +85,23 @@ def settings(target_tris, mode, texture_size):
         raise Refused("mode must be QUADS or TRIS")
     if isinstance(texture_size, bool) or texture_size not in TEXTURE_SIZES:
         raise Refused("texture_size must be 0, 1024, 2048 or 4096")
-    return {"target_tris": target_tris, "mode": mode, "texture_size": texture_size}
+    if engine not in ENGINES:
+        raise Refused("engine must be GLTF, UNREAL or UNITY")
+    return {"target_tris": target_tris, "mode": mode, "texture_size": texture_size, "engine": engine}
+
+
+def texture_files(output, engine, texture_size):
+    """PNG files written next to output: for engines that import them apart, and for FBX, which hides them inside.
+    Refused if any of them exists, like the model itself."""
+    extension = os.path.splitext(output)[1].lower()
+    if not texture_size or extension == ".blend" or engine == "GLTF" and extension != ".fbx":
+        return []
+    stem = os.path.splitext(output)[0]
+    paths = [f"{stem}_{suffix}.png" for suffix in TEXTURES[engine]]
+    for path in paths:
+        if os.path.lexists(path):
+            raise Refused(f"{path} already exists; choose another name")
+    return paths
 
 
 def blender_program(path):

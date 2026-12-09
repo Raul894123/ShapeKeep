@@ -84,6 +84,26 @@ class Settings(unittest.TestCase):
                 safety.settings(*bad)
 
 
+    def test_engine(self):
+        self.assertEqual(safety.settings(20000, "TRIS", 2048, "UNREAL")["engine"], "UNREAL")
+        for bad in ("unreal", "EVIL", None, 1):
+            with self.assertRaises(safety.Refused, msg=bad):
+                safety.settings(20000, "TRIS", 2048, bad)
+
+    def test_texture_files(self):
+        folder = tempfile.mkdtemp()
+        self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
+        glb, fbx = os.path.join(folder, "a.glb"), os.path.join(folder, "a.fbx")
+        self.assertEqual(safety.texture_files(glb, "GLTF", 2048), [])
+        self.assertEqual(safety.texture_files(os.path.join(folder, "a.blend"), "UNREAL", 2048), [])
+        self.assertEqual(safety.texture_files(fbx, "UNREAL", 0), [])
+        self.assertEqual(len(safety.texture_files(fbx, "GLTF", 2048)), 3)
+        self.assertEqual(len(safety.texture_files(glb, "UNITY", 2048)), 4)
+        open(os.path.join(folder, "a_orm.png"), "w").close()
+        with self.assertRaises(safety.Refused):
+            safety.texture_files(glb, "UNREAL", 2048)
+
+
 class Server(unittest.TestCase):
     def ask(self, *messages):
         lines = "".join(json.dumps(m) + "\n" if isinstance(m, dict) else m + "\n" for m in messages)

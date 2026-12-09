@@ -11,6 +11,14 @@ from . import metrics, remesh, unwrap
 
 MARGIN = 16
 TILE = 2048
+AO_SAMPLES = 32
+AO_REACH = 0.1  # of the diagonal: creases and contact shadows, not the shade of the whole model
+# What each game engine expects: green channel of the normal map, and how roughness, metallic and AO are packed.
+ENGINES = {
+    "GLTF": {"directx": False, "packing": "ORM"},    # Blender, Godot, three.js and other glTF readers
+    "UNREAL": {"directx": True, "packing": "ORM"},
+    "UNITY": {"directx": False, "packing": "UNITY"},  # metallic with smoothness in alpha, occlusion apart
+}
 # Cage distances as multiples of the largest deviation between the two meshes.
 PASSES = (0.35, 1.1, 3.0)
 
@@ -136,10 +144,10 @@ def _spread(layers, filled, size, steps):
     return filled
 
 
-def _store(name, pixels, size, colorspace, filled):
+def _store(name, pixels, size, colorspace, filled, alpha=False):
     """A packed PNG image from texel rows of bytes; unused space gets the average so mipmaps do not darken the edges."""
     pixels[~filled] = np.rint(pixels[filled].mean(axis=0)) if filled.any() else 0
-    image = bpy.data.images.new(name, size, size, alpha=False)
+    image = bpy.data.images.new(name, size, size, alpha=alpha)
     image.colorspace_settings.name = colorspace
     full = np.ones((size * size, 4), np.float32)
     full[:, :pixels.shape[1]] = pixels / np.float32(255)
@@ -195,7 +203,7 @@ def _collect_tile(original, result, images, spread):
     inside = own[:, 3] > 0.5
     own = own[:, :3]
     nearest = np.full(len(own), np.inf, np.float32)
-    color, surface, normal = (np.zeros((len(own), n), np.uint8) for n in (3, 2, 3))
+    color, surface, normal, ao = (np.zeros((len(own), n), np.uint8) for n in (3, 2, 3, 1))
     for factor in PASSES if inside.any() else ():
         distance = spread * factor
         _target(result, exact)
@@ -217,7 +225,10 @@ def _collect_tile(original, result, images, spread):
         _target(result, flat)
         _bake(original, result, flat, "NORMAL", 8, distance)
         normal[better] = _bytes(flat, 3)[better]
-    return (color, surface, normal), nearest, inside
+        _target(result, flat)
+        _bake(original, result, flat, "AO", AO_SAMPLES, distance)
+        ao[better] = _bytes(flat, 1)[better]
+    return (color, surface, normal, ao), nearest, inside
 
 
 def _collect(original, result, size, spread):
@@ -230,7 +241,7 @@ def _collect(original, result, size, spread):
     exact.colorspace_settings.name = "Non-Color"
     rgb = bpy.data.images.new("SK_bake_rgb", side, side, alpha=False)
     rgb.colorspace_settings.name = "sRGB"
-    layers = [np.zeros((size, size, n), np.uint8) for n in (3, 2, 3)]
+    layers = [np.zeros((size, size, n), np.uint8) for n in (3, 2, 3, 1)]
     good, total = np.zeros((size, size), bool), 0
     try:
         for rows, columns in tiles:
@@ -242,8 +253,7 @@ def _collect(original, result, size, spread):
     finally:
         for image in (flat, exact, rgb):
             bpy.data.images.remove(image)
-    color, surface, normal = (layer.reshape(size * size, -1) for layer in layers)
-    return color, surface, normal, good.ravel(), float(1.0 - good.sum() / max(1, total))
+    return [layer.reshape(size * size, -1) for layer in layers], good.ravel(), float(1.0 - good.sum() / max(1, total))
 
 
 def _result_material(obj):
@@ -255,38 +265,113 @@ def _result_material(obj):
     return material
 
 
-def transfer(original, result, texture_size=2048, worst_max=0.005):
-    """Unwraps result and bakes normal, base colour, roughness and metallic onto it. Returns a report."""
+def _gltf_output(tree):
+    """The node the glTF exporter reads ambient occlusion from."""
+    group = bpy.data.node_groups.get("glTF Material Output")
+    if group is None:
+        group = bpy.data.node_groups.new("glTF Material Output", "ShaderNodeTree")
+        group.interface.new_socket("Occlusion", socket_type="NodeSocketFloat")
+        group.nodes.new("NodeGroupOutput")
+        group.nodes.new("NodeGroupInput")
+    node = tree.nodes.new("ShaderNodeGroup")
+    node.node_tree = group
+    return node
+
+
+def _maps(color, surface, normal, ao, engine, has_material):
+    """{suffix: (pixels, colour space, alpha)} as the engine wants them."""
+    if ENGINES[engine]["directx"]:
+        normal = normal.copy()
+        normal[:, 1] = 255 - normal[:, 1]
+    maps = {"normal": (normal, "Non-Color", False)}
+    roughness, metallic = (surface[:, 0:1], surface[:, 1:2]) if has_material else (np.full_like(ao, 128), np.zeros_like(ao))
+    if has_material:
+        maps["basecolor"] = (color, "sRGB", False)
+    if ENGINES[engine]["packing"] == "ORM":
+        maps["orm"] = (np.concatenate([ao, roughness, metallic], axis=1), "Non-Color", False)
+    else:
+        maps["metallicsmoothness"] = (np.concatenate([metallic, metallic, metallic, 255 - roughness], axis=1), "Non-Color", True)
+        maps["occlusion"] = (ao, "Non-Color", False)
+    return maps
+
+
+def _wire(tree, shader, images, engine):
+    """Connect the baked images so that Blender shows the result correctly, whatever the engine packing."""
+    def split(image):
+        node = tree.nodes.new("ShaderNodeTexImage")
+        node.image = image
+        parts = tree.nodes.new("ShaderNodeSeparateColor")
+        tree.links.new(node.outputs["Color"], parts.inputs["Color"])
+        return node, parts
+    if "basecolor" in images:
+        node = tree.nodes.new("ShaderNodeTexImage")
+        node.image = images["basecolor"]
+        tree.links.new(node.outputs["Color"], shader.inputs["Base Color"])
+        tree.nodes.active = node  # what the viewport shows in texture mode
+    bump = tree.nodes.new("ShaderNodeNormalMap")
+    if ENGINES[engine]["directx"]:
+        node, parts = split(images["normal"])
+        flip = tree.nodes.new("ShaderNodeMath")
+        flip.operation = "SUBTRACT"
+        flip.inputs[0].default_value = 1.0
+        tree.links.new(parts.outputs[1], flip.inputs[1])
+        join = tree.nodes.new("ShaderNodeCombineColor")
+        tree.links.new(parts.outputs[0], join.inputs[0])
+        tree.links.new(flip.outputs[0], join.inputs[1])
+        tree.links.new(parts.outputs[2], join.inputs[2])
+        tree.links.new(join.outputs[0], bump.inputs["Color"])
+    else:
+        node = tree.nodes.new("ShaderNodeTexImage")
+        node.image = images["normal"]
+        tree.links.new(node.outputs["Color"], bump.inputs["Color"])
+    tree.links.new(bump.outputs[0], shader.inputs["Normal"])
+    if "orm" in images:
+        _, parts = split(images["orm"])
+        tree.links.new(parts.outputs[1], shader.inputs["Roughness"])
+        tree.links.new(parts.outputs[2], shader.inputs["Metallic"])
+        tree.links.new(parts.outputs[0], _gltf_output(tree).inputs["Occlusion"])
+    else:
+        node, parts = split(images["metallicsmoothness"])
+        tree.links.new(parts.outputs[0], shader.inputs["Metallic"])
+        rough = tree.nodes.new("ShaderNodeMath")
+        rough.operation = "SUBTRACT"
+        rough.inputs[0].default_value = 1.0
+        tree.links.new(node.outputs["Alpha"], rough.inputs[1])
+        tree.links.new(rough.outputs[0], shader.inputs["Roughness"])
+        _, parts = split(images["occlusion"])
+        tree.links.new(parts.outputs[0], _gltf_output(tree).inputs["Occlusion"])
+    if not tree.nodes.active or tree.nodes.active.type != "TEX_IMAGE":
+        tree.nodes.active = node
+
+
+def _ao_world(scene, reach):
+    if scene.world is None:
+        scene.world = bpy.data.worlds.new("SK_world")
+    scene.world.light_settings.distance = reach
+
+
+def transfer(original, result, texture_size=2048, worst_max=0.005, engine="GLTF"):
+    """Unwraps result and bakes normal, base colour, roughness, metallic and ambient occlusion onto it,
+    packed for engine. Returns a report; report["images"] names the images made."""
     scene = bpy.context.scene
-    engine = scene.render.engine
+    render_engine = scene.render.engine
     scene.render.engine = "CYCLES"
+    diagonal = metrics.bbox_diagonal(original)
+    _ao_world(scene, diagonal * AO_REACH)
     result.data.polygons.foreach_set("use_smooth", np.ones(len(result.data.polygons), bool))
     uv = unwrap.unwrap(result, texture_size)
     material = _result_material(result)
-    spread = metrics.bbox_diagonal(original) * min(0.02, max(0.0008, worst_max))
+    spread = diagonal * min(0.02, max(0.0008, worst_max))
     has_material = any(slot.material for slot in original.material_slots)
-    color, surface, normal, good, missed = _collect(original, result, texture_size, spread)
-    filled = _spread([color, surface, normal], good, texture_size, MARGIN * texture_size // 2048 + 4)
+    layers, good, missed = _collect(original, result, texture_size, spread)
+    filled = _spread(layers, good, texture_size, MARGIN * texture_size // 2048 + 4)
 
     tree = material.node_tree
     for node in [n for n in tree.nodes if n.type == "TEX_IMAGE"]:
         tree.nodes.remove(node)
-    shader = _principled(material)
-    maps = {"normal": (normal, "Non-Color", None)}
-    if has_material:
-        maps["basecolor"] = (color, "sRGB", "Base Color")
-        maps["roughness"] = (surface[:, :1], "Non-Color", "Roughness")
-        maps["metallic"] = (surface[:, 1:2], "Non-Color", "Metallic")
-    for suffix, (pixels, colorspace, socket) in maps.items():
-        node = tree.nodes.new("ShaderNodeTexImage")
-        node.image = _store(f"{result.name}_{suffix}", pixels.copy(), texture_size, colorspace, filled)
-        if socket:
-            tree.links.new(node.outputs["Color"], shader.inputs[socket])
-        else:
-            bump = tree.nodes.new("ShaderNodeNormalMap")
-            tree.links.new(node.outputs["Color"], bump.inputs["Color"])
-            tree.links.new(bump.outputs[0], shader.inputs["Normal"])
-        if socket == "Base Color" or not has_material:
-            tree.nodes.active = node  # what the viewport shows in texture mode
-    scene.render.engine = engine
-    return {"maps": list(maps), "uv": uv, "texels_without_source_pct": round(missed * 100, 3)}
+    images = {suffix: _store(f"{result.name}_{suffix}", pixels.copy(), texture_size, colorspace, filled, alpha)
+              for suffix, (pixels, colorspace, alpha) in _maps(*layers, engine, has_material).items()}
+    _wire(tree, _principled(material), images, engine)
+    scene.render.engine = render_engine
+    return {"maps": list(images), "engine": engine, "images": [image.name for image in images.values()], "uv": uv,
+            "texels_without_source_pct": round(missed * 100, 3)}

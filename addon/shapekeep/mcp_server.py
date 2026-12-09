@@ -24,6 +24,9 @@ _SETTINGS = {
     "target_tris": {"type": "integer", "minimum": 200, "maximum": 1000000, "default": 20000, "description": "Triangle budget. A quad counts as two."},
     "mode": {"type": "string", "enum": ["QUADS", "TRIS"], "default": "QUADS", "description": "QUADS for things that bend or will be edited, TRIS for static props (most accurate)."},
     "texture_size": {"type": "integer", "enum": [0, 1024, 2048, 4096], "default": 2048, "description": "Size of the baked textures; 0 skips baking."},
+    "engine": {"type": "string", "enum": ["GLTF", "UNREAL", "UNITY"], "default": "GLTF",
+               "description": "Where the model goes. GLTF (Blender, Godot, web): ORM texture. UNREAL: DirectX normal map and ORM. "
+                              "UNITY: metallic-smoothness and occlusion maps. UNREAL, UNITY and any .fbx output also get PNG textures next to the model."},
 }
 
 
@@ -90,8 +93,9 @@ def analyze_model(path):
     return answer["report"]
 
 
-def process_model(path, output, target_tris=20000, mode="QUADS", texture_size=2048):
-    spec = dict(safety.settings(target_tris, mode, texture_size), input=safety.input_file(path), output=safety.output_file(output))
+def process_model(path, output, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF"):
+    spec = dict(safety.settings(target_tris, mode, texture_size, engine), input=safety.input_file(path), output=safety.output_file(output))
+    safety.texture_files(spec["output"], engine, texture_size)
     folder = jobs.tempfile.mkdtemp(prefix="shapekeep_")
     try:
         job_id, _ = _start(dict(spec, preview=os.path.join(folder, "preview.png")), folder)
@@ -129,8 +133,8 @@ def list_scene_objects():
     return _call_scene("list_objects")
 
 
-def process_scene_object(object, target_tris=20000, mode="QUADS", texture_size=2048):
-    _call_scene("start", object=str(object), **safety.settings(target_tris, mode, texture_size))
+def process_scene_object(object, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF"):
+    _call_scene("start", object=str(object), **safety.settings(target_tris, mode, texture_size, engine))
     return {"job_id": "scene", "next": "call get_report"}
 
 

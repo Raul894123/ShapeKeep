@@ -48,12 +48,12 @@ def run(job):
             bpy.context.scene.render.engine = "CYCLES"
             device = _use_gpu()
             worst = report["shape"]["result_to_original"]["max"]
-            report["bake"] = bake.transfer(original, result, int(job["texture_size"]), worst)
+            report["bake"] = bake.transfer(original, result, int(job["texture_size"]), worst, job.get("engine", "GLTF"))
             report["bake"].update(device=device, seconds=round(time.time() - t, 1))
         files.save(result, job["output"])
         report["output"] = job["output"]
-        if job["output"].lower().endswith(".fbx") and job.get("texture_size"):
-            warnings.append("The normal map is in OpenGL format. In Unreal Engine, tick Flip Green Channel on it.")
+        if job.get("texture_size"):
+            report["texture_files"] = files.save_textures(report["bake"]["images"], job["output"], job.get("engine", "GLTF"))
         if job.get("preview"):
             stem = os.path.splitext(job["preview"])[0]
             report["previews"] = [preview.render([original, result], stem + "_shape.png")]
