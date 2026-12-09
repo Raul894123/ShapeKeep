@@ -12,9 +12,9 @@ import bpy
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from shapekeep.core import bake, files, metrics, pipeline, preview
+    from shapekeep.core import bake, files, lods, metrics, pipeline, preview
 else:
-    from .core import bake, files, metrics, pipeline, preview
+    from .core import bake, files, lods, metrics, pipeline, preview
 
 
 def _use_gpu():
@@ -50,7 +50,13 @@ def run(job):
             worst = report["shape"]["result_to_original"]["max"]
             report["bake"] = bake.transfer(original, result, int(job["texture_size"]), worst, job.get("engine", "GLTF"))
             report["bake"].update(device=device, seconds=round(time.time() - t, 1))
-        files.save(result, job["output"])
+        objects = [result]
+        if job.get("lods"):
+            extra, report["lods"] = lods.make(original, result, int(job["target_tris"]), int(job["lods"]), pipeline.Limits())
+            # Unity groups meshes that end in _LOD0, _LOD1 and so on.
+            result.name = f"{result.name}_LOD0"
+            objects += extra
+        files.save(objects, job["output"])
         report["output"] = job["output"]
         if job.get("texture_size"):
             report["texture_files"] = files.save_textures(report["bake"]["images"], job["output"], job.get("engine", "GLTF"))

@@ -90,6 +90,12 @@ class Settings(unittest.TestCase):
             with self.assertRaises(safety.Refused, msg=bad):
                 safety.settings(20000, "TRIS", 2048, bad)
 
+    def test_lods(self):
+        self.assertEqual(safety.settings(20000, "TRIS", 2048, "GLTF", 3)["lods"], 3)
+        for bad in (4, -1, True, 1.0, "2"):
+            with self.assertRaises(safety.Refused, msg=bad):
+                safety.settings(20000, "TRIS", 2048, "GLTF", bad)
+
     def test_texture_files(self):
         folder = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))

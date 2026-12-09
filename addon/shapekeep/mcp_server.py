@@ -27,6 +27,8 @@ _SETTINGS = {
     "engine": {"type": "string", "enum": ["GLTF", "UNREAL", "UNITY"], "default": "GLTF",
                "description": "Where the model goes. GLTF (Blender, Godot, web): ORM texture. UNREAL: DirectX normal map and ORM. "
                               "UNITY: metallic-smoothness and occlusion maps. UNREAL, UNITY and any .fbx output also get PNG textures next to the model."},
+    "lods": {"type": "integer", "minimum": 0, "maximum": 3, "default": 0,
+             "description": "Extra levels of detail in the same file, named _LOD1.._LOD3, with 1/2, 1/4 and 1/8 of target_tris; they share the textures. report.lods has each one's accuracy."},
 }
 
 
@@ -93,8 +95,8 @@ def analyze_model(path):
     return answer["report"]
 
 
-def process_model(path, output, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF"):
-    spec = dict(safety.settings(target_tris, mode, texture_size, engine), input=safety.input_file(path), output=safety.output_file(output))
+def process_model(path, output, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF", lods=0):
+    spec = dict(safety.settings(target_tris, mode, texture_size, engine, lods), input=safety.input_file(path), output=safety.output_file(output))
     safety.texture_files(spec["output"], engine, texture_size)
     folder = jobs.tempfile.mkdtemp(prefix="shapekeep_")
     try:
@@ -133,8 +135,8 @@ def list_scene_objects():
     return _call_scene("list_objects")
 
 
-def process_scene_object(object, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF"):
-    _call_scene("start", object=str(object), **safety.settings(target_tris, mode, texture_size, engine))
+def process_scene_object(object, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF", lods=0):
+    _call_scene("start", object=str(object), **safety.settings(target_tris, mode, texture_size, engine, lods))
     return {"job_id": "scene", "next": "call get_report"}
 
 

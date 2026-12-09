@@ -40,11 +40,18 @@ class SceneJob:
     def _import_result(self):
         with bpy.data.libraries.load(self.job.spec["output"]) as (source, target):
             target.objects = source.objects
-        result = target.objects[0]
+        made = sorted(target.objects, key=lambda o: o.name)
+        result = next((o for o in made if not o.name[-1].isdigit() or o.name.endswith("_LOD0")), made[0])
         original = bpy.data.objects.get(self.source_name)
         collections = original.users_collection if original else ()
-        (collections[0] if collections else bpy.context.scene.collection).objects.link(result)
-        result.name = f"{self.source_name}_SK" + ("" if self.report["passed"] else "_CHECK")
+        home = collections[0] if collections else bpy.context.scene.collection
+        name = f"{self.source_name}_SK" + ("" if self.report["passed"] else "_CHECK")
+        for obj in made:
+            home.objects.link(obj)
+            if obj is not result:
+                obj.name = name + obj.name[obj.name.rfind("_LOD"):]
+                obj.hide_set(True)  # the LODs sit in the same place; show them from the outliner
+        result.name = name + ("_LOD0" if len(made) > 1 else "")
         self.result_name = result.name
         # A rejected result must not quietly take the original's place.
         if original and self.report["passed"]:

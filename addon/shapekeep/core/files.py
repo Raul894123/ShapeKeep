@@ -103,16 +103,22 @@ def _direct_normals(obj):
     return undo
 
 
-def save(obj, path):
+def save(objects, path):
+    """objects: one object or a list; the first is the main one."""
+    objects = objects if isinstance(objects, (list, tuple)) else [objects]
+    obj = objects[0]
     extension = os.path.splitext(path)[1].lower()
     if extension == ".blend":
-        bpy.data.libraries.write(path, {obj}, fake_user=False)
+        bpy.data.libraries.write(path, set(objects), fake_user=False)
         return
     remesh.activate(obj)
+    for other in objects[1:]:
+        other.hide_set(False)
+        other.select_set(True)
     if extension == ".glb":
         bpy.ops.export_scene.gltf(filepath=path, export_format="GLB", use_selection=True, export_tangents=False)
     elif extension == ".fbx":
-        undo = _direct_normals(obj)
+        undo = [link for other in objects for link in _direct_normals(other)]
         try:
             bpy.ops.export_scene.fbx(filepath=path, use_selection=True, path_mode="COPY", embed_textures=True)
         finally:

@@ -77,7 +77,7 @@ def output_file(path):
     return full
 
 
-def settings(target_tris, mode, texture_size, engine="GLTF"):
+def settings(target_tris, mode, texture_size, engine="GLTF", lods=0):
     """The same values, checked. JSON callers can send anything, whatever the tool schema says."""
     if isinstance(target_tris, bool) or not isinstance(target_tris, int) or not TRIS_RANGE[0] <= target_tris <= TRIS_RANGE[1]:
         raise Refused("target_tris must be a whole number from {} to {}".format(*TRIS_RANGE))
@@ -87,7 +87,9 @@ def settings(target_tris, mode, texture_size, engine="GLTF"):
         raise Refused("texture_size must be 0, 1024, 2048 or 4096")
     if engine not in ENGINES:
         raise Refused("engine must be GLTF, UNREAL or UNITY")
-    return {"target_tris": target_tris, "mode": mode, "texture_size": texture_size, "engine": engine}
+    if isinstance(lods, bool) or lods not in range(4):
+        raise Refused("lods must be 0, 1, 2 or 3")
+    return {"target_tris": target_tris, "mode": mode, "texture_size": texture_size, "engine": engine, "lods": lods}
 
 
 def texture_files(output, engine, texture_size):

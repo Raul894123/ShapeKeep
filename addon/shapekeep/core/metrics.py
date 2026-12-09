@@ -65,14 +65,15 @@ def sample_surface(obj, count, seed=0):
 
 
 def _distances(points, normals, target, to_target):
+    tree = _tree(target)
     dist = np.empty(len(points), dtype=np.float64)
     angle = np.empty(len(points), dtype=np.float64)
     normal_matrix = to_target.to_3x3().inverted_safe().transposed()
     scale = to_target.median_scale or 1.0
     for i, (p, n) in enumerate(zip(points, normals)):
         q = to_target @ Vector(p)
-        ok, loc, hit_normal, _ = target.closest_point_on_mesh(q)
-        if not ok:
+        loc, hit_normal, _, _ = tree.find_nearest(q)
+        if loc is None:
             dist[i], angle[i] = np.inf, 90.0
             continue
         dist[i] = (loc - q).length / scale
@@ -121,16 +122,17 @@ def filled_gaps(original, result, samples=40000, seed=2, widest=0.02, narrowest=
     """
     diag = bbox_diagonal(original)
     points, normals = sample_surface(original, samples, seed)
+    source, made = _tree(original), _tree(result)
     middles, filled = [], []
     for p, n in zip(points, normals):
         p, n = Vector(p), Vector(n)
-        hit, loc, hit_normal, _ = original.ray_cast(p + n * diag * 1e-5, n, distance=diag * widest)
-        if not hit or hit_normal.dot(n) > -0.5 or (loc - p).length < diag * narrowest:
+        loc, hit_normal, _, _ = source.ray_cast(p + n * diag * 1e-5, n, diag * widest)
+        if loc is None or hit_normal.dot(n) > -0.5 or (loc - p).length < diag * narrowest:
             continue
         middle = (p + loc) / 2
-        ok, near, near_normal, _ = result.closest_point_on_mesh(middle)
+        near, near_normal, _, _ = made.find_nearest(middle)
         middles.append(middle[:])
-        filled.append(ok and (middle - near).dot(near_normal) < 0)
+        filled.append(near is not None and (middle - near).dot(near_normal) < 0)
     report = {"gap_samples": len(middles), "filled_pct": 0.0, "filled_regions": 0, "center": None, "places": []}
     if not middles:
         return report
@@ -148,9 +150,20 @@ def filled_gaps(original, result, samples=40000, seed=2, widest=0.02, narrowest=
     return report
 
 
+_trees = {}
+
+
 def _tree(obj):
+    """A search tree of the mesh as it is now. Blender's own object queries crash on a mesh changed since the
+    last scene update, or after a bake that kept its render data, so these are built from the mesh itself.
+    The last few are kept while the mesh is unchanged: the original is searched many times."""
     co, tris = _geometry(obj)
-    return BVHTree.FromPolygons(co.tolist(), tris.tolist(), all_triangles=True)
+    key = (obj.as_pointer(), len(co), len(tris), co[::max(1, len(co) // 997)].tobytes())
+    if key not in _trees:
+        if len(_trees) >= 4:
+            del _trees[next(iter(_trees))]
+        _trees[key] = BVHTree.FromPolygons(co.tolist(), tris.tolist(), all_triangles=True)
+    return _trees[key]
 
 
 def thin_damage(original, result, samples=120_000, seed=3, share=THIN_SHARE, floor=THIN_FLOOR, part=THIN_PART):
@@ -200,9 +213,10 @@ def tangled_faces(original, result, even=False):
     mesh.polygons.foreach_get("center", centers)
     mesh.polygons.foreach_get("normal", normals)
     bad = np.zeros(count, bool)
+    source = _tree(original)
     for i, (p, n) in enumerate(zip(centers.reshape(-1, 3), normals.reshape(-1, 3))):
-        ok, _, normal, _ = original.closest_point_on_mesh(Vector(p))
-        bad[i] = ok and normal.dot(Vector(n)) < -0.3
+        loc, normal, _, _ = source.find_nearest(Vector(p))
+        bad[i] = loc is not None and normal.dot(Vector(n)) < -0.3
     if even and count:
         ends = np.empty(len(mesh.edges) * 2, np.int32)
         mesh.edges.foreach_get("vertices", ends)

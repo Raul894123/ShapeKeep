@@ -21,12 +21,14 @@ class ShapeKeepSettings(bpy.types.PropertyGroup):
         ("GLTF", "Blender / Godot / glTF", "OpenGL normal map; roughness, metallic and AO packed in one ORM texture"),
         ("UNREAL", "Unreal Engine", "DirectX normal map and an ORM texture; PNG files next to the model"),
         ("UNITY", "Unity", "Metallic with smoothness in alpha, and a separate occlusion map; PNG files next to the model")])
+    lods: bpy.props.IntProperty(name="LODs", default=0, min=0, max=3,
+                                description="Extra lighter copies for distant views: half, a quarter and an eighth of the triangles")
     texture_size: bpy.props.EnumProperty(name="Textures", default="2048", items=[
         ("0", "None", "Shape only"), ("1024", "1K", ""), ("2048", "2K", ""), ("4096", "4K", "")])
 
     def resolved(self):
         tris, texture = PRESETS.get(self.preset) or (self.target_tris, int(self.texture_size))
-        return {"target_tris": tris, "mode": self.mode, "texture_size": texture, "engine": self.engine}
+        return {"target_tris": tris, "mode": self.mode, "texture_size": texture, "engine": self.engine, "lods": self.lods}
 
 
 class SHAPEKEEP_OT_run(bpy.types.Operator):
@@ -101,6 +103,7 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
             layout.prop(settings, "target_tris")
             layout.prop(settings, "texture_size")
         layout.prop(settings, "engine")
+        layout.prop(settings, "lods")
         row = layout.row()
         row.scale_y = 1.8
         row.operator("shapekeep.run", icon="MOD_REMESH")
@@ -146,7 +149,7 @@ CLASSES = (ShapeKeepSettings, SHAPEKEEP_OT_run, SHAPEKEEP_OT_cancel, SHAPEKEEP_O
 
 _RU = {
     "Preset": "Пресет", "Mobile game": "Мобильная игра", "PC game": "Игра на ПК", "Render": "Рендер", "Character": "Персонаж",
-    "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки", "Engine": "Движок",
+    "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки", "Engine": "Движок", "LODs": "Уровни LOD",
     "Thin parts came out rough:": "Тонкие детали вышли грубыми:", "take more triangles": "возьми больше треугольников",
     "Quads": "Квады", "Triangles": "Треугольники", "Textures": "Текстуры", "None": "Нет",
     "Make it light": "Облегчить модель", "Cancel": "Отмена", "Before / After": "До / После", "AI control": "Управление через ИИ",
