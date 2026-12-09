@@ -4,8 +4,44 @@ import numpy as np
 from mathutils import Matrix
 
 
+DETAIL_GROUP = "SK_detail"
+DETAIL_DENSITY = 4.0  # painted areas get this many times more triangles for the same surface
+
+
 class RemeshError(RuntimeError):
     pass
+
+
+def paint_spheres(obj, spheres):
+    """Add the vertices inside the given spheres to the detail group. Returns how many were added."""
+    co = np.empty(len(obj.data.vertices) * 3, np.float32)
+    obj.data.vertices.foreach_get("co", co)
+    co = co.reshape(-1, 3)
+    inside = np.zeros(len(co), bool)
+    for sphere in spheres:
+        inside |= np.linalg.norm(co - np.array(sphere["center"], np.float32), axis=1) <= sphere["radius"]
+    if inside.any():
+        group = obj.vertex_groups.get(DETAIL_GROUP) or obj.vertex_groups.new(name=DETAIL_GROUP)
+        group.add(np.flatnonzero(inside).tolist(), 1.0, "REPLACE")
+    return int(inside.sum())
+
+
+def painted_faces(obj):
+    """Faces whose corners all weigh more than half in the detail group, or None when nothing is painted."""
+    group = obj.vertex_groups.get(DETAIL_GROUP)
+    if group is None:
+        return None
+    weight = np.zeros(len(obj.data.vertices), np.float32)
+    for vertex in obj.data.vertices:
+        for element in vertex.groups:
+            if element.group == group.index:
+                weight[vertex.index] = element.weight
+    loops = np.empty(len(obj.data.loops), np.int32)
+    obj.data.loops.foreach_get("vertex_index", loops)
+    start = np.empty(len(obj.data.polygons), np.int32)
+    obj.data.polygons.foreach_get("loop_start", start)
+    painted = np.minimum.reduceat(weight[loops], start) > 0.5 if len(start) else np.zeros(0, bool)
+    return painted if painted.any() and not painted.all() else None
 
 
 def activate(obj):
@@ -35,14 +71,43 @@ def _apply(obj, modifier):
     bpy.ops.object.modifier_apply(modifier=modifier.name)
 
 
+def _collapse(obj, ratio, group=None, keep_group=False):
+    mod = obj.modifiers.new("Decimate", "DECIMATE")
+    mod.ratio = min(1.0, ratio)
+    mod.use_collapse_triangulate = True
+    if group:
+        # Blender reads the group as a mask: weight 0 is never collapsed. keep_group protects the painted part.
+        mod.vertex_group, mod.invert_vertex_group = group, keep_group
+    _apply(obj, mod)
+
+
 def decimate(obj, target_tris):
+    """Returns the share of the surface painted for more detail, in percent (0 when nothing is painted)."""
     current = tri_count(obj)
     if current <= target_tris:
-        return
-    mod = obj.modifiers.new("Decimate", "DECIMATE")
-    mod.ratio = target_tris / current
-    mod.use_collapse_triangulate = True
-    _apply(obj, mod)
+        return 0.0
+    painted = painted_faces(obj)
+    if painted is None:
+        _collapse(obj, target_tris / current)
+        return 0.0
+    area = np.empty(len(painted), np.float32)
+    obj.data.polygons.foreach_get("area", area)
+    sides = np.empty(len(painted), np.int32)
+    obj.data.polygons.foreach_get("loop_total", sides)
+    share = float(area[painted].sum() / area.sum())
+    painted_tris = int((sides[painted] - 2).sum())
+    # How many triangles the painted part keeps in a plain reduction; it gets DETAIL_DENSITY times that,
+    # but never more than it has or most of the budget.
+    trial = duplicate(obj, "SK_trial")
+    _collapse(trial, target_tris / current)
+    trial_painted = painted_faces(trial)
+    usual = int(trial_painted.sum()) if trial_painted is not None else 0
+    bpy.data.objects.remove(trial)
+    wanted = min(painted_tris, int(usual * DETAIL_DENSITY), int(target_tris * 0.6))
+    # Reduce the rest first with the painted part held, then the painted part.
+    _collapse(obj, (target_tris - wanted + painted_tris) / current, DETAIL_GROUP, keep_group=True)
+    _collapse(obj, target_tris / tri_count(obj), DETAIL_GROUP)
+    return share * 100
 
 
 def quadriflow(obj, target_faces, seed=0):

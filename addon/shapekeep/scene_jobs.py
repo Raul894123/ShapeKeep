@@ -4,14 +4,17 @@ import shutil
 
 import bpy
 
-from . import jobs
+from . import jobs, safety
 
 current = None
+batch = None
 
 
 class SceneJob:
     def __init__(self, obj, **settings):
         self.source_name = obj.name
+        rigs = [m.object for m in obj.modifiers if m.type == "ARMATURE" and m.object]
+        self.armature_name = rigs[0].name if rigs else ""
         self.state = "running"
         self.report = None
         self.error = ""
@@ -52,6 +55,12 @@ class SceneJob:
                 obj.name = name + obj.name[obj.name.rfind("_LOD"):]
                 obj.hide_set(True)  # the LODs sit in the same place; show them from the outliner
         result.name = name + ("_LOD0" if len(made) > 1 else "")
+        armature = bpy.data.objects.get(self.armature_name)
+        if armature is not None:
+            from .core import rig
+            for obj in made:
+                if obj.vertex_groups:
+                    rig.bind(obj, armature)
         self.result_name = result.name
         # A rejected result must not quietly take the original's place.
         if original and self.report["passed"]:
@@ -66,14 +75,21 @@ class SceneJob:
 
 
 def _export(obj, path):
-    """Write what the user sees (modifiers applied), without parents or animation."""
-    evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
-    world = obj.matrix_world.copy()
-    copy = obj.copy()
-    baked = None
-    if obj.modifiers or obj.data.shape_keys:
-        baked = bpy.data.meshes.new_from_object(evaluated)
-        copy.data = baked
+    """Write what the user sees (modifiers applied) in the rest pose, with its weights, without parents or animation."""
+    rigs = [m for m in obj.modifiers if m.type == "ARMATURE" and m.show_viewport]
+    for mod in rigs:
+        mod.show_viewport = False
+    try:
+        evaluated = obj.evaluated_get(bpy.context.evaluated_depsgraph_get())
+        world = obj.matrix_world.copy()
+        copy = obj.copy()
+        baked = None
+        if obj.modifiers or obj.data.shape_keys:
+            baked = bpy.data.meshes.new_from_object(evaluated)
+            copy.data = baked
+    finally:
+        for mod in rigs:
+            mod.show_viewport = True
     copy.parent = None
     copy.modifiers.clear()
     copy.constraints.clear()
@@ -93,11 +109,33 @@ def start(obj, **settings):
         raise RuntimeError("another job is still running")
     if obj is None or obj.type != "MESH" or not obj.data.polygons:
         raise RuntimeError("select a mesh object first")
+    if obj.mode == "WEIGHT_PAINT":
+        bpy.ops.object.mode_set(mode="OBJECT")  # painting detail ends where the job starts
     if obj.mode != "OBJECT":
         raise RuntimeError("leave Edit Mode first")
     discard()
     current = SceneJob(obj, **settings)
     return current
+
+
+def start_batch(folder, output_folder, extension, **settings):
+    """Every model in folder, one after another, into output_folder. Returns the number of files."""
+    global batch
+    if batch and not batch.finished:
+        raise RuntimeError("a folder is still being processed")
+    if current and current.state == "running":
+        raise RuntimeError("another job is still running")
+    inputs = safety.input_folder(folder)
+    outputs = safety.batch_outputs(inputs, output_folder, extension, settings["engine"], settings["texture_size"])
+    batch = jobs.Batch(bpy.app.binary_path, [dict(settings, input=i, output=o) for i, o in zip(inputs, outputs)])
+    return len(inputs)
+
+
+def discard_batch():
+    global batch
+    if batch:
+        batch.discard()
+        batch = None
 
 
 def discard():

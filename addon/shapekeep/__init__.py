@@ -6,11 +6,13 @@ def _tick():
     from . import bridge, scene_jobs
     bridge.tick()
     job = scene_jobs.current
-    if job and job.state == "running":
-        try:
-            job.update()
-        except Exception as exc:
-            job.state, job.error = "error", str(exc)
+    batch = scene_jobs.batch
+    if job and job.state == "running" or batch and not batch.finished:
+        if job and job.state == "running":
+            try:
+                job.update()
+            except Exception as exc:
+                job.state, job.error = "error", str(exc)
         for window in bpy.context.window_manager.windows:
             for area in window.screen.areas:
                 if area.type == "VIEW_3D":
@@ -35,6 +37,7 @@ def unregister():
         bpy.app.timers.unregister(_tick)
     bridge.stop()
     scene_jobs.discard()
+    scene_jobs.discard_batch()
     bpy.app.translations.unregister(__package__)
     del bpy.types.Scene.shapekeep
     for cls in reversed(ui.CLASSES):

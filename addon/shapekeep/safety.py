@@ -3,6 +3,7 @@
 No bpy here: the MCP server imports this too. See SECURITY.md for what is and is not covered.
 """
 import json
+import math
 import os
 import urllib.parse
 
@@ -16,6 +17,7 @@ TEXTURES = {"GLTF": ("basecolor", "normal", "orm"), "UNREAL": ("basecolor", "nor
 TEXTURE_SIZES = (0, 1024, 2048, 4096)
 TRIS_RANGE = (200, 1_000_000)
 MAX_INPUT_BYTES = 4 * 1024 ** 3
+MAX_BATCH = 100
 
 
 class Refused(ValueError):
@@ -66,6 +68,38 @@ def _check_gltf(path):
             raise Refused(f"the .gltf file points outside its own folder: {uri}")
 
 
+def input_folder(path):
+    """The model files directly inside a folder, checked one by one."""
+    folder = local_path(path)
+    if not os.path.isdir(folder):
+        raise Refused(f"folder not found: {folder}")
+    names = sorted(n for n in os.listdir(folder) if os.path.splitext(n)[1].lower() in INPUT_TYPES)
+    found = [input_file(os.path.join(folder, n)) for n in names if os.path.isfile(os.path.join(folder, n))]
+    if not found:
+        raise Refused("the folder has no model files")
+    if len(found) > MAX_BATCH:
+        raise Refused(f"the folder has {len(found)} models; at most {MAX_BATCH} at a time")
+    return found
+
+
+def batch_outputs(inputs, folder, extension, engine, texture_size):
+    """One new file per input, named name_SK, in another folder than the inputs."""
+    folder = local_path(folder)
+    if not os.path.isdir(folder):
+        raise Refused("the output folder does not exist")
+    if extension not in OUTPUT_TYPES:
+        raise Refused("output format must be .glb, .fbx or .blend")
+    if any(os.path.normcase(os.path.dirname(i)) == os.path.normcase(folder) for i in inputs):
+        raise Refused("choose an output folder other than the input folder")
+    outputs = [os.path.join(folder, os.path.splitext(os.path.basename(i))[0] + "_SK" + extension) for i in inputs]
+    if len({os.path.normcase(o) for o in outputs}) < len(outputs):
+        raise Refused("two models have the same name in different formats; rename one")
+    for output in outputs:
+        output_file(output)
+        texture_files(output, engine, texture_size)
+    return outputs
+
+
 def output_file(path):
     full = local_path(path)
     if os.path.splitext(full)[1].lower() not in OUTPUT_TYPES:
@@ -75,6 +109,27 @@ def output_file(path):
     if not os.path.isdir(os.path.dirname(full)):
         raise Refused("the output folder does not exist")
     return full
+
+
+MAX_SPHERES = 16
+
+
+def spheres(value):
+    """Areas for more detail from an AI: [{"center": [x, y, z], "radius": r}] in model units."""
+    if value is None:
+        return []
+    if not isinstance(value, list) or len(value) > MAX_SPHERES:
+        raise Refused(f"detail_spheres must be a list of at most {MAX_SPHERES} spheres")
+    checked = []
+    for sphere in value:
+        center = sphere.get("center") if isinstance(sphere, dict) else None
+        radius = sphere.get("radius") if isinstance(sphere, dict) else None
+        numbers = (center if isinstance(center, list) else []) + [radius]
+        if not isinstance(center, list) or len(center) != 3 or not all(
+                isinstance(n, (int, float)) and not isinstance(n, bool) and math.isfinite(n) for n in numbers) or radius <= 0:
+            raise Refused('each detail sphere needs "center": [x, y, z] and a positive "radius"')
+        checked.append({"center": [float(n) for n in center], "radius": float(radius)})
+    return checked
 
 
 def settings(target_tris, mode, texture_size, engine="GLTF", lods=0):

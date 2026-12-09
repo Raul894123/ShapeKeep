@@ -60,6 +60,32 @@ class Paths(unittest.TestCase):
         with self.assertRaises(safety.Refused):
             safety.input_file(self.file("broken.gltf", "[1"))
 
+    def test_folders(self):
+        source = os.path.join(self.folder.name, "in")
+        target = os.path.join(self.folder.name, "out")
+        os.makedirs(source)
+        os.makedirs(target)
+        with self.assertRaises(safety.Refused):
+            safety.input_folder(source)
+        for name in ("a.glb", "b.fbx", "notes.txt"):
+            open(os.path.join(source, name), "w").close()
+        inputs = safety.input_folder(source)
+        self.assertEqual([os.path.basename(p) for p in inputs], ["a.glb", "b.fbx"])
+        outputs = safety.batch_outputs(inputs, target, ".fbx", "UNREAL", 2048)
+        self.assertEqual([os.path.basename(p) for p in outputs], ["a_SK.fbx", "b_SK.fbx"])
+        with self.assertRaises(safety.Refused):
+            safety.batch_outputs(inputs, source, ".glb", "GLTF", 2048)
+        with self.assertRaises(safety.Refused):
+            safety.batch_outputs(inputs, target, ".exe", "GLTF", 2048)
+        open(os.path.join(target, "b_SK_orm.png"), "w").close()
+        with self.assertRaises(safety.Refused):
+            safety.batch_outputs(inputs, target, ".fbx", "UNREAL", 2048)
+        open(os.path.join(source, "a.fbx"), "w").close()
+        with self.assertRaises(safety.Refused):
+            safety.batch_outputs(safety.input_folder(source), target, ".glb", "GLTF", 2048)
+        with self.assertRaises(safety.Refused):
+            safety.input_folder(r"\\evil\share")
+
     def test_blender_program(self):
         self.assertIsNone(safety.blender_program(self.file("calc.exe")))
         self.assertIsNone(safety.blender_program(r"\\evil\share\blender.exe"))
@@ -96,6 +122,14 @@ class Settings(unittest.TestCase):
             with self.assertRaises(safety.Refused, msg=bad):
                 safety.settings(20000, "TRIS", 2048, "GLTF", bad)
 
+    def test_spheres(self):
+        self.assertEqual(safety.spheres(None), [])
+        self.assertEqual(safety.spheres([{"center": [0, 1, 2], "radius": 0.5}])[0]["center"], [0.0, 1.0, 2.0])
+        for bad in ("x", [1], [{"center": [0, 0], "radius": 1}], [{"center": [0, 0, 0], "radius": 0}], [{"center": [0, 0, float("nan")], "radius": 1}],
+                    [{"center": [0, 0, True], "radius": 1}], [{"center": [0, 0, 0], "radius": 1}] * 17, [{"center": "0,0,0", "radius": 1}]):
+            with self.assertRaises(safety.Refused, msg=bad):
+                safety.spheres(bad)
+
     def test_texture_files(self):
         folder = tempfile.mkdtemp()
         self.addCleanup(lambda: __import__("shutil").rmtree(folder, ignore_errors=True))
@@ -128,14 +162,15 @@ class Server(unittest.TestCase):
                            {"jsonrpc": "2.0", "method": "notifications/initialized"},
                            {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}, {"jsonrpc": "2.0", "id": 3, "method": "nope"}, "[]", "5")
         self.assertEqual(answers[0]["result"]["serverInfo"]["name"], "shapekeep")
-        self.assertEqual(len(answers[1]["result"]["tools"]), 6)
+        self.assertEqual(len(answers[1]["result"]["tools"]), 7)
         self.assertEqual(answers[2]["error"]["code"], -32601)
         self.assertEqual(len(answers), 3)
 
     def test_refusals(self):
         for message in (self.call("process_model", path=r"\\evil\s\a.glb", output="b.glb"), self.call("analyze_model", path="secrets.txt"),
                         self.call("process_scene_object", object="Cube", mode="EVIL"), self.call("__import__", name="os"), {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": [1]},
-                        self.call("list_scene_objects"), self.call("get_report", job_id="job99")):
+                        self.call("list_scene_objects"), self.call("get_report", job_id="job99"),
+                        self.call("process_folder", folder=r"\\evil\s", output_folder="x"), self.call("process_folder", folder=".", output_folder=".", output_format="exe")):
             answer = self.ask(message)[0]["result"]
             self.assertTrue(answer["isError"], message)
 

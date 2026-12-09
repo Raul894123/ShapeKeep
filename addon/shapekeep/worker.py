@@ -12,9 +12,9 @@ import bpy
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from shapekeep.core import bake, files, lods, metrics, pipeline, preview
+    from shapekeep.core import bake, files, lods, metrics, pipeline, preview, remesh, rig
 else:
-    from .core import bake, files, lods, metrics, pipeline, preview
+    from .core import bake, files, lods, metrics, pipeline, preview, remesh, rig
 
 
 def _use_gpu():
@@ -34,6 +34,21 @@ def _use_gpu():
     return "CPU"
 
 
+POSED_LIMIT = 0.006  # of the diagonal, mean in the worst small area, with every bone bent
+
+
+def _posed(original, result, skeleton):
+    """Bend the rig and compare: weights copied wrongly show up only when the model moves."""
+    mod = original.modifiers.new("SK_pose", "ARMATURE")
+    mod.object = skeleton
+    try:
+        posed = rig.pose_check(original, result, skeleton, metrics.compare)
+    finally:
+        original.modifiers.remove(mod)
+    posed["posed_passed"] = posed["worst_region"] <= POSED_LIMIT
+    return posed
+
+
 def run(job):
     started = time.time()
     bpy.ops.wm.read_factory_settings(use_empty=True)
@@ -42,6 +57,8 @@ def run(job):
     if job.get("action") == "analyze":
         report = {"topology": metrics.topology(original), "materials": len([m for m in original.data.materials if m])}
     else:
+        if job.get("detail_spheres"):
+            remesh.paint_spheres(original, job["detail_spheres"])
         result, report = pipeline.process(original, int(job["target_tris"]), job["mode"])
         if job.get("texture_size"):
             t = time.time()
@@ -56,6 +73,14 @@ def run(job):
             # Unity groups meshes that end in _LOD0, _LOD1 and so on.
             result.name = f"{result.name}_LOD0"
             objects += extra
+        skeleton = files.armature(original)
+        if rig.deform_groups(original, skeleton):
+            report["rig"] = rig.transfer(original, result, skeleton)
+            for lod in objects[1:]:
+                rig.transfer(original, lod, skeleton)
+            if skeleton:
+                report["rig"].update(_posed(original, result, skeleton))
+                objects.append(skeleton)
         files.save(objects, job["output"])
         report["output"] = job["output"]
         if job.get("texture_size"):

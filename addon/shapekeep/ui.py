@@ -1,7 +1,11 @@
+import os
+
 import bpy
 from bpy.app.translations import pgettext_iface as _
 
 from . import bridge, scene_jobs
+
+DETAIL_GROUP = "SK_detail"  # the same name as in core.remesh, which needs Blender's mesh tools to import
 
 PRESETS = {"MOBILE": (5_000, 1024), "GAME": (20_000, 2048), "CHARACTER": (40_000, 2048), "RENDER": (80_000, 4096)}
 
@@ -23,6 +27,10 @@ class ShapeKeepSettings(bpy.types.PropertyGroup):
         ("UNITY", "Unity", "Metallic with smoothness in alpha, and a separate occlusion map; PNG files next to the model")])
     lods: bpy.props.IntProperty(name="LODs", default=0, min=0, max=3,
                                 description="Extra lighter copies for distant views: half, a quarter and an eighth of the triangles")
+    folder: bpy.props.StringProperty(name="Models", subtype="DIR_PATH", description="Folder with the models to process")
+    output_folder: bpy.props.StringProperty(name="Results", subtype="DIR_PATH", description="Another folder for the results")
+    output_format: bpy.props.EnumProperty(name="Format", default=".glb", items=[
+        (".glb", "GLB", ""), (".fbx", "FBX", "With PNG textures next to each model"), (".blend", "BLEND", "")])
     texture_size: bpy.props.EnumProperty(name="Textures", default="2048", items=[
         ("0", "None", "Shape only"), ("1024", "1K", ""), ("2048", "2K", ""), ("4096", "4K", "")])
 
@@ -48,6 +56,68 @@ class SHAPEKEEP_OT_run(bpy.types.Operator):
         except RuntimeError as exc:
             self.report({"ERROR"}, str(exc))
             return {"CANCELLED"}
+        return {"FINISHED"}
+
+
+class SHAPEKEEP_OT_paint_detail(bpy.types.Operator):
+    """Paint where the result needs more detail (face, hands): those areas get about four times more triangles"""
+    bl_idname = "shapekeep.paint_detail"
+    bl_label = "Paint detail"
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None and context.object.type == "MESH"
+
+    def execute(self, context):
+        obj = context.object
+        group = obj.vertex_groups.get(DETAIL_GROUP) or obj.vertex_groups.new(name=DETAIL_GROUP)
+        obj.vertex_groups.active_index = group.index
+        if obj.mode != "WEIGHT_PAINT":
+            bpy.ops.object.mode_set(mode="WEIGHT_PAINT")
+        paint = getattr(context.scene.tool_settings.weight_paint, "unified_paint_settings", None)
+        if paint is not None:
+            paint.weight = 1.0
+        return {"FINISHED"}
+
+
+class SHAPEKEEP_OT_clear_detail(bpy.types.Operator):
+    """Forget the painted detail areas"""
+    bl_idname = "shapekeep.clear_detail"
+    bl_label = "Clear"
+
+    @classmethod
+    def poll(cls, context):
+        return context.object is not None and context.object.vertex_groups.get(DETAIL_GROUP) is not None
+
+    def execute(self, context):
+        context.object.vertex_groups.remove(context.object.vertex_groups[DETAIL_GROUP])
+        return {"FINISHED"}
+
+
+class SHAPEKEEP_OT_run_folder(bpy.types.Operator):
+    """Make a light copy of every model in the folder, one after another, with the settings above"""
+    bl_idname = "shapekeep.run_folder"
+    bl_label = "Process folder"
+
+    def execute(self, context):
+        settings = context.scene.shapekeep
+        try:
+            count = scene_jobs.start_batch(bpy.path.abspath(settings.folder), bpy.path.abspath(settings.output_folder),
+                                           settings.output_format, **settings.resolved())
+        except (RuntimeError, ValueError) as exc:
+            self.report({"ERROR"}, str(exc))
+            return {"CANCELLED"}
+        self.report({"INFO"}, _("Models in the queue: {}").format(count))
+        return {"FINISHED"}
+
+
+class SHAPEKEEP_OT_cancel_folder(bpy.types.Operator):
+    """Stop processing the folder; finished files stay"""
+    bl_idname = "shapekeep.cancel_folder"
+    bl_label = "Stop"
+
+    def execute(self, context):
+        scene_jobs.discard_batch()
         return {"FINISHED"}
 
 
@@ -104,11 +174,34 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
             layout.prop(settings, "texture_size")
         layout.prop(settings, "engine")
         layout.prop(settings, "lods")
+        row = layout.row(align=True)
+        row.operator("shapekeep.paint_detail", icon="BRUSH_DATA")
+        row.operator("shapekeep.clear_detail", text="", icon="X")
         row = layout.row()
         row.scale_y = 1.8
         row.operator("shapekeep.run", icon="MOD_REMESH")
         if scene_jobs.current:
             self._job(layout.box(), scene_jobs.current)
+        header, body = layout.panel("shapekeep_folder", default_closed=True)
+        header.label(text="Whole folder")
+        if body:
+            body.prop(settings, "folder")
+            body.prop(settings, "output_folder")
+            body.prop(settings, "output_format")
+            batch = scene_jobs.batch
+            if batch and not batch.finished:
+                status = batch.status()
+                body.label(text=_("Done {} of {}, {} s").format(status["done"], status["total"], status["seconds"]), icon="SORTTIME", translate=False)
+                body.operator("shapekeep.cancel_folder", icon="X")
+            else:
+                body.operator("shapekeep.run_folder", icon="FILE_FOLDER")
+                if batch:
+                    status = batch.status()
+                    failed = status["total"] - status["passed"]
+                    body.label(text=_("Shape kept: {} of {}").format(status["passed"], status["total"]), translate=False,
+                               icon="ERROR" if failed else "CHECKMARK")
+                    for entry in [r for r in status["results"] if not r.get("passed")][:5]:
+                        body.label(text=os.path.basename(entry["input"]), icon="ERROR", translate=False)
         layout.separator()
         layout.operator("shapekeep.bridge", icon="LINKED" if bridge.running() else "UNLINKED", depress=bridge.running())
 
@@ -145,11 +238,13 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
         box.operator("shapekeep.compare", icon="ARROW_LEFTRIGHT")
 
 
-CLASSES = (ShapeKeepSettings, SHAPEKEEP_OT_run, SHAPEKEEP_OT_cancel, SHAPEKEEP_OT_compare, SHAPEKEEP_OT_bridge, SHAPEKEEP_PT_panel)
+CLASSES = (ShapeKeepSettings, SHAPEKEEP_OT_run, SHAPEKEEP_OT_paint_detail, SHAPEKEEP_OT_clear_detail, SHAPEKEEP_OT_run_folder, SHAPEKEEP_OT_cancel_folder, SHAPEKEEP_OT_cancel, SHAPEKEEP_OT_compare, SHAPEKEEP_OT_bridge, SHAPEKEEP_PT_panel)
 
 _RU = {
     "Preset": "Пресет", "Mobile game": "Мобильная игра", "PC game": "Игра на ПК", "Render": "Рендер", "Character": "Персонаж",
-    "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки", "Engine": "Движок", "LODs": "Уровни LOD",
+    "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки", "Engine": "Движок", "Whole folder": "Целая папка", "Models": "Модели", "Results": "Результаты", "Format": "Формат",
+    "Process folder": "Обработать папку", "Stop": "Остановить", "Models in the queue: {}": "Моделей в очереди: {}",
+    "Done {} of {}, {} s": "Готово {} из {}, {} с", "Shape kept: {} of {}": "Форма сохранена: {} из {}", "Paint detail": "Рисовать детализацию", "Clear": "Очистить", "LODs": "Уровни LOD",
     "Thin parts came out rough:": "Тонкие детали вышли грубыми:", "take more triangles": "возьми больше треугольников",
     "Quads": "Квады", "Triangles": "Треугольники", "Textures": "Текстуры", "None": "Нет",
     "Make it light": "Облегчить модель", "Cancel": "Отмена", "Before / After": "До / После", "AI control": "Управление через ИИ",

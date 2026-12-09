@@ -38,9 +38,9 @@ HOPELESS_THIN = 10  # left after the local repair
 HOPELESS_LOSS = 4.0  # percent of the surface; enlarging a few places cannot repair more than this
 
 
-def _quads(base, target_tris, places=(), seed=0):
+def _quads(base, target_tris, places=(), seed=0, lenses=()):
     diagonal = metrics.bbox_diagonal(base)
-    return quads.even_quads(base, target_tris, diagonal, places=quads.merge_places(places, diagonal * 0.03), seed=seed)
+    return quads.even_quads(base, target_tris, diagonal, places=quads.merge_places(places, diagonal * 0.03), seed=seed, lenses=lenses)
 
 
 def _quad_dominant(base, target_tris):
@@ -108,11 +108,11 @@ class _Best:
         return bool(self.attempt and self.attempt["passed"])
 
 
-def _run_quads(best):
+def _run_quads(best, lenses=()):
     """Even quads first. Each retry enlarges the places where the earlier ones damaged the shape."""
     places, misses = [], 0
     for seed in range(QUAD_ROUNDS):
-        attempt = best.run("even_quads", lambda base, tris: _quads(base, tris, places, seed))
+        attempt = best.run("even_quads", lambda base, tris: _quads(base, tris, places, seed, lenses))
         if best.passed:
             break
         wrong = []
@@ -142,7 +142,7 @@ def process(original, target_tris=10_000, mode="QUADS", limits=None, samples=40_
     base = remesh.duplicate(original, "SK_base")
     report = {"input": metrics.topology(original), "mode": mode, "target_tris": target_tris, "attempts": []}
     cleaning = {"welded_verts": clean.weld(base, diagonal * 1e-6)}
-    remesh.decimate(base, max(WORKING_TRIS, target_tris * 4))
+    report["detail_painted_pct"] = round(remesh.decimate(base, max(WORKING_TRIS, target_tris * 4)), 2)
     cleaning.update(clean.repair(base, diagonal))
     cleaning["shape"] = metrics.compare(original, base, samples)
     # Specks are dropped on purpose; anything else missing after cleaning is a real loss.
@@ -152,7 +152,7 @@ def process(original, target_tris=10_000, mode="QUADS", limits=None, samples=40_
 
     best = _Best(base, target_tris, limits, samples, report["attempts"])
     if mode == "QUADS":
-        _run_quads(best)
+        _run_quads(best, quads.detail_lenses(base, diagonal))
     else:
         best.run("triangles", _triangles)
     bpy.data.objects.remove(base)

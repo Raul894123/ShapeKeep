@@ -27,6 +27,11 @@ _SETTINGS = {
     "engine": {"type": "string", "enum": ["GLTF", "UNREAL", "UNITY"], "default": "GLTF",
                "description": "Where the model goes. GLTF (Blender, Godot, web): ORM texture. UNREAL: DirectX normal map and ORM. "
                               "UNITY: metallic-smoothness and occlusion maps. UNREAL, UNITY and any .fbx output also get PNG textures next to the model."},
+    "detail_spheres": {"type": "array", "maxItems": 16, "description": "Areas that need more detail, such as the face or hands, in model coordinates "
+                       "(the same as report.problems[].where). Triangles there are about four times as dense; the rest gets fewer. "
+                       "Areas the user painted in the SK_detail vertex group are used as well.",
+                       "items": {"type": "object", "required": ["center", "radius"], "properties": {
+                           "center": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "radius": {"type": "number", "exclusiveMinimum": 0}}}},
     "lods": {"type": "integer", "minimum": 0, "maximum": 3, "default": 0,
              "description": "Extra levels of detail in the same file, named _LOD1.._LOD3, with 1/2, 1/4 and 1/8 of target_tris; they share the textures. report.lods has each one's accuracy."},
 }
@@ -65,8 +70,12 @@ def _call_scene(command, **fields):
     return answer["data"]
 
 
+def _busy():
+    return any(job.poll() is None for job in _jobs.values())
+
+
 def _start(spec, folder=None):
-    if any(job.poll() is None for job in _jobs.values()):
+    if _busy():
         raise RuntimeError("another job is still running; wait for it with get_report")
     job = jobs.Job(_find_blender(), spec, folder)
     job_id = f"job{len(_jobs) + 1}"
@@ -95,8 +104,8 @@ def analyze_model(path):
     return answer["report"]
 
 
-def process_model(path, output, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF", lods=0):
-    spec = dict(safety.settings(target_tris, mode, texture_size, engine, lods), input=safety.input_file(path), output=safety.output_file(output))
+def process_model(path, output, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF", lods=0, detail_spheres=None):
+    spec = dict(safety.settings(target_tris, mode, texture_size, engine, lods), detail_spheres=safety.spheres(detail_spheres), input=safety.input_file(path), output=safety.output_file(output))
     safety.texture_files(spec["output"], engine, texture_size)
     folder = jobs.tempfile.mkdtemp(prefix="shapekeep_")
     try:
@@ -105,6 +114,18 @@ def process_model(path, output, target_tris=20000, mode="QUADS", texture_size=20
         shutil.rmtree(folder, ignore_errors=True)
         raise
     return {"job_id": job_id, "next": "call get_report"}
+
+
+def process_folder(folder, output_folder, output_format="glb", target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF", lods=0):
+    checked = safety.settings(target_tris, mode, texture_size, engine, lods)
+    inputs = safety.input_folder(folder)
+    outputs = safety.batch_outputs(inputs, output_folder, "." + str(output_format).lower().lstrip("."), engine, texture_size)
+    if _busy():
+        raise RuntimeError("another job is still running; wait for it with get_report")
+    batch = jobs.Batch(_find_blender(), [dict(checked, input=i, output=o) for i, o in zip(inputs, outputs)])
+    job_id = f"batch{len(_jobs) + 1}"
+    _jobs[job_id] = batch
+    return {"job_id": job_id, "files": len(inputs), "outputs": outputs, "next": "call get_report; each model takes minutes"}
 
 
 def get_report(job_id, wait_seconds=30):
@@ -116,6 +137,8 @@ def get_report(job_id, wait_seconds=30):
     if job_id not in _jobs:
         raise RuntimeError(f"unknown job: {job_id}")
     job = _jobs[job_id]
+    if isinstance(job, jobs.Batch):
+        return _wait(job.poll, wait_seconds) or job.status()
     answer = _wait(job.poll, wait_seconds)
     return {"state": "running", "seconds": round(job.elapsed)} if answer is None else dict(answer, state="done" if answer["ok"] else "error")
 
@@ -135,8 +158,8 @@ def list_scene_objects():
     return _call_scene("list_objects")
 
 
-def process_scene_object(object, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF", lods=0):
-    _call_scene("start", object=str(object), **safety.settings(target_tris, mode, texture_size, engine, lods))
+def process_scene_object(object, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF", lods=0, detail_spheres=None):
+    _call_scene("start", object=str(object), detail_spheres=safety.spheres(detail_spheres), **safety.settings(target_tris, mode, texture_size, engine, lods))
     return {"job_id": "scene", "next": "call get_report"}
 
 
@@ -151,6 +174,12 @@ TOOLS = dict([
     _tool(analyze_model, "Count triangles, open and non-manifold edges and materials in a model file.", {"path": _PATH}, ["path"]),
     _tool(process_model, "Make a light copy of a model file: repair, remesh, unwrap, bake textures. The input is never changed. Returns a job id at once.",
           {"path": _PATH, "output": {"type": "string", "description": "Full path of a new .glb, .fbx or .blend file."}, **_SETTINGS}, ["path", "output"]),
+    _tool(process_folder, "Process every model file directly inside a folder, one after another, into another existing folder as name_SK.<format>. "
+                          "Nothing is overwritten. Returns a job id at once; get_report shows how many are done and each file's result.",
+          {"folder": {"type": "string", "description": "Full path of the folder with the models."},
+           "output_folder": {"type": "string", "description": "Full path of an existing, different folder for the results."},
+           "output_format": {"type": "string", "enum": ["glb", "fbx", "blend"], "default": "glb"},
+           **{k: v for k, v in _SETTINGS.items() if k != "detail_spheres"}}, ["folder", "output_folder"]),
     _tool(get_report, "Wait for a job and get its report. If report.passed is false the shape was damaged; report.problems says how and where (model coordinates): try TRIS or a higher target_tris. "
                       "Distances are fractions of the model's diagonal; original_to_result.lost_pct is the share of the original surface that vanished. "
                       "strategy quad_dominant means even quads damaged the shape and a mixed mesh was used; see shape.topology.quad_pct. "
@@ -171,7 +200,7 @@ def _respond(message):
         params = {}
     if method == "initialize":
         return {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
-                "serverInfo": {"name": "shapekeep", "version": "0.2.0"}}
+                "serverInfo": {"name": "shapekeep", "version": "0.3.0"}}
     if method == "ping":
         return {}
     if method == "tools/list":

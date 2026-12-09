@@ -54,7 +54,7 @@ def _start(request):
     if obj is None:
         raise RuntimeError(f"no object named {request['object']!r}")
     checked = safety.settings(request["target_tris"], request["mode"], request["texture_size"], request.get("engine", "GLTF"), request.get("lods", 0))
-    return scene_jobs.start(obj, **checked).status()
+    return scene_jobs.start(obj, detail_spheres=safety.spheres(request.get("detail_spheres")), **checked).status()
 
 
 def _status(_):

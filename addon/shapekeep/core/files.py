@@ -42,8 +42,13 @@ def load(path):
     if not meshes:
         raise ValueError("the file contains no mesh")
     warnings = []
-    if any(o.type == "ARMATURE" for o in new):
-        warnings.append("The rig and skin weights are not kept; rig the result again.")
+    armatures = [o for o in new if o.type == "ARMATURE"]
+    if len(armatures) > 1:
+        warnings.append("Only the first of several rigs is kept.")
+    for armature in armatures[:1]:
+        world = armature.matrix_world.copy()
+        armature.parent = None  # its parent, often an empty root node, is removed below
+        armature.matrix_world = world
     if any(o.data.shape_keys for o in meshes):
         warnings.append("Shape keys are not kept.")
     for obj in meshes:
@@ -64,10 +69,17 @@ def load(path):
             obj.select_set(True)
         bpy.ops.object.join()
     result = bpy.context.view_layer.objects.active
-    for obj in [o for o in bpy.data.objects if o not in before and o is not result]:
+    for obj in [o for o in bpy.data.objects if o not in before and o is not result and o not in armatures[:1]]:
         bpy.data.objects.remove(obj)
     result.name = os.path.splitext(os.path.basename(path))[0]
+    result["sk_armature"] = armatures[0].name if armatures else ""
     return result, warnings
+
+
+def armature(obj):
+    """The rig load() kept for obj, or None."""
+    found = bpy.data.objects.get(obj.get("sk_armature", ""))
+    return found if found and found.type == "ARMATURE" else None
 
 
 def save_textures(names, output, engine):
@@ -120,7 +132,7 @@ def save(objects, path):
     elif extension == ".fbx":
         undo = [link for other in objects for link in _direct_normals(other)]
         try:
-            bpy.ops.export_scene.fbx(filepath=path, use_selection=True, path_mode="COPY", embed_textures=True)
+            bpy.ops.export_scene.fbx(filepath=path, use_selection=True, path_mode="COPY", embed_textures=True, add_leaf_bones=False)
         finally:
             for tree, source, target in undo:
                 tree.links.new(source, target)
