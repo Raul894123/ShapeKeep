@@ -122,10 +122,12 @@ class Settings(unittest.TestCase):
         checked = safety.settings(20000, "TRIS", 0, lod_tris=[9000, 3000])
         self.assertEqual((checked["lods"], checked["lod_tris"]), (2, [9000, 3000]))
         self.assertEqual(safety.settings(20000, "TRIS", 0, detail_density=7)["detail_density"], 7.0)
+        self.assertEqual(safety.settings(20000, "TRIS", 0)["symmetry"], "OFF")
+        self.assertEqual(safety.settings(20000, "TRIS", 0, symmetry="AUTO")["symmetry"], "AUTO")
         for bad in ({"target_polygons": 50}, {"target_polygons": 600_000}, {"target_polygons": 1.5}, {"lod_tris": [20000]},
                     {"lod_tris": [5000, 9000]}, {"lod_tris": [5000, 5000]}, {"lod_tris": [100]}, {"lod_tris": [1, 2, 3, 4]},
                     {"lod_tris": "9000"}, {"lod_tris": [True]}, {"detail_density": 0.5}, {"detail_density": 11},
-                    {"detail_density": float("nan")}, {"detail_density": True}):
+                    {"detail_density": float("nan")}, {"detail_density": True}, {"symmetry": "x"}, {"symmetry": None}):
             with self.subTest(bad=bad), self.assertRaises(safety.Refused):
                 safety.settings(20000, "QUADS", 0, **bad)
 

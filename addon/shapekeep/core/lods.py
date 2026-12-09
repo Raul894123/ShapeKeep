@@ -13,13 +13,14 @@ def budgets(target_tris, count, step=0.5):
     return [max(SMALLEST, int(target_tris * step ** level)) for level in range(1, min(count, MOST) + 1)]
 
 
-def make(original, result, target_tris, lod_tris, limits, samples=20_000):
+def make(original, result, target_tris, lod_tris, limits, samples=20_000, mirror=None):
     """lod_tris: triangles of each LOD. Returns ([objects], [reports]). Each LOD is compared with the original;
-    its limits grow as it gets lighter, because a LOD is meant to be seen from further away."""
+    its limits grow as it gets lighter, because a LOD is meant to be seen from further away.
+    mirror: the plane of a mirrored result, so its LODs stay mirrored too."""
     objects, reports = [], []
     for level, tris in enumerate(lod_tris[:MOST], 1):
         lod = remesh.duplicate(result, f"{result.name}_LOD{level}")
-        remesh.decimate(lod, max(SMALLEST, tris))
+        remesh.decimate(lod, max(SMALLEST, tris), mirror=mirror)
         shape = metrics.compare(original, lod, samples)
         scale = max(1.0, target_tris / max(SMALLEST, tris))
         loose = type(limits)(p95=limits.p95 * scale, region=limits.region * scale, lost_pct=limits.lost_pct * scale)

@@ -38,6 +38,10 @@ _SETTINGS = {
              "description": "Extra levels of detail in the same file, named _LOD1.._LOD3, with 1/2, 1/4 and 1/8 of target_tris; they share the textures. report.lods has each one's accuracy."},
     "lod_tris": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "integer", "minimum": 200},
                  "description": "Instead of lods: the triangles of each LOD yourself, largest first, each below target_tris. A quad counts as two."},
+    "symmetry": {"type": "string", "enum": ["OFF", "AUTO", "X", "Y", "Z"], "default": "OFF",
+                 "description": "The same edge loops on both sides of a mirror plane. X is left-right. "
+                                "AUTO picks the axis the model is most symmetric across, or none. If the mirror spoils the shape, "
+                                "the model is made without it; report.symmetry says what happened."},
     "detail_density": {"type": "number", "minimum": 1, "maximum": 10, "default": 4,
                        "description": "How many times denser the detail areas (detail_spheres or painted) are than the rest."},
 }
@@ -219,7 +223,7 @@ def _respond(message):
         params = {}
     if method == "initialize":
         return {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
-                "serverInfo": {"name": "shapekeep", "version": "0.4.0"}}
+                "serverInfo": {"name": "shapekeep", "version": "0.5.0"}}
     if method == "ping":
         return {}
     if method == "tools/list":

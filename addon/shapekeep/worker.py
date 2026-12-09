@@ -60,7 +60,8 @@ def run(job):
         if job.get("detail_spheres"):
             remesh.paint_spheres(original, job["detail_spheres"])
         result, report = pipeline.process(original, int(job["target_tris"]), job["mode"],
-                                          detail_density=float(job.get("detail_density", remesh.DETAIL_DENSITY)))
+                                          detail_density=float(job.get("detail_density", remesh.DETAIL_DENSITY)),
+                                          mirror=job.get("symmetry", "OFF"))
         if job.get("texture_size"):
             t = time.time()
             bpy.context.scene.render.engine = "CYCLES"
@@ -71,7 +72,8 @@ def run(job):
         objects = [result]
         lod_tris = job.get("lod_tris") or lods.budgets(int(job["target_tris"]), int(job.get("lods", 0)))
         if lod_tris:
-            extra, report["lods"] = lods.make(original, result, int(job["target_tris"]), lod_tris, pipeline.Limits())
+            mirror = report.get("symmetry") if (report.get("symmetry") or {}).get("applied") else None
+            extra, report["lods"] = lods.make(original, result, int(job["target_tris"]), lod_tris, pipeline.Limits(), mirror=mirror)
             # Unity groups meshes that end in _LOD0, _LOD1 and so on.
             result.name = f"{result.name}_LOD0"
             objects += extra

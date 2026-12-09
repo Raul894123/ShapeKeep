@@ -17,6 +17,7 @@ TEXTURES = {"GLTF": ("basecolor", "normal", "orm"), "UNREAL": ("basecolor", "nor
 TEXTURE_SIZES = (0, 1024, 2048, 4096)
 TRIS_RANGE = (200, 1_000_000)
 DETAIL_DENSITY = (1.0, 4.0, 10.0)  # lowest, usual, highest
+SYMMETRY = ("OFF", "AUTO", "X", "Y", "Z")
 MAX_INPUT_BYTES = 4 * 1024 ** 3
 MAX_BATCH = 100
 
@@ -138,7 +139,7 @@ def _whole(value):
 
 
 def settings(target_tris, mode, texture_size, engine="GLTF", lods=0, lod_tris=None, detail_density=DETAIL_DENSITY[1],
-             target_polygons=None):
+             target_polygons=None, symmetry="OFF"):
     """The same values, checked. JSON callers can send anything, whatever the tool schema says.
     target_polygons, when given, replaces target_tris: faces of the result, so a quad counts once."""
     if mode not in MODES:
@@ -164,8 +165,10 @@ def settings(target_tris, mode, texture_size, engine="GLTF", lods=0, lod_tris=No
     if (isinstance(detail_density, bool) or not isinstance(detail_density, (int, float))
             or not DETAIL_DENSITY[0] <= detail_density <= DETAIL_DENSITY[2]):
         raise Refused("detail_density must be a number from {} to {}".format(DETAIL_DENSITY[0], DETAIL_DENSITY[2]))
+    if symmetry not in SYMMETRY:
+        raise Refused("symmetry must be OFF, AUTO, X, Y or Z")
     return {"target_tris": target_tris, "mode": mode, "texture_size": texture_size, "engine": engine, "lods": lods,
-            "lod_tris": lod_tris, "detail_density": float(detail_density)}
+            "lod_tris": lod_tris, "detail_density": float(detail_density), "symmetry": symmetry}
 
 
 def texture_files(output, engine, texture_size):

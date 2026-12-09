@@ -59,6 +59,12 @@ class ShapeKeepSettings(bpy.types.PropertyGroup):
     lod1_tris: bpy.props.IntProperty(name="LOD1", default=10_000, min=200, max=1_000_000, step=100)
     lod2_tris: bpy.props.IntProperty(name="LOD2", default=5_000, min=200, max=1_000_000, step=100)
     lod3_tris: bpy.props.IntProperty(name="LOD3", default=2_500, min=200, max=1_000_000, step=100)
+    symmetry: bpy.props.EnumProperty(name="Symmetry", default="OFF", items=[
+        ("OFF", "No", "Each side is meshed on its own"),
+        ("AUTO", "Auto", "Use the axis the model is most symmetric across, if there is one"),
+        ("X", "X", "Left and right"),
+        ("Y", "Y", "Front and back"),
+        ("Z", "Z", "Top and bottom")])
     detail_density: bpy.props.FloatProperty(name="Detail strength", default=4.0, min=1.0, max=10.0, step=50, precision=1,
                                             description="How many times denser the painted areas are than the rest")
     engine: bpy.props.EnumProperty(name="Engine", default="GLTF", items=[
@@ -83,7 +89,8 @@ class ShapeKeepSettings(bpy.types.PropertyGroup):
 
     def resolved(self):
         return {"target_tris": self.target_tris, "mode": self.mode, "texture_size": int(self.texture_size), "engine": self.engine,
-                "lods": self.lods, "lod_tris": self.lod_sizes() or None, "detail_density": self.detail_density}
+                "lods": self.lods, "lod_tris": self.lod_sizes() or None, "detail_density": self.detail_density,
+                "symmetry": self.symmetry}
 
 
 class SHAPEKEEP_OT_run(bpy.types.Operator):
@@ -219,6 +226,9 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
         column = layout.column(align=True)
         column.prop(settings, "count", text="Quad count" if settings.mode == "QUADS" else "Triangle count")
         column.prop(settings, "texture_size")
+        split = layout.split(factor=0.34, align=True)
+        split.label(text="Symmetry:")
+        split.row(align=True).prop(settings, "symmetry", expand=True)
         layout.prop(settings, "engine")
         layout.prop(settings, "lods")
         if settings.lods:
@@ -296,6 +306,14 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
             column.label(text="Pure quads lost details,", icon="INFO")
             column.label(text="so a mixed mesh was used")
             column.label(text="More triangles may give quads" if report.get("hint") == "MORE_TRIS" else "Try the Triangles mode instead")
+        mirror = report.get("symmetry")
+        if mirror:
+            if mirror.get("applied"):
+                column.label(text=_("Mirrored across {}").format(mirror["axis"]), icon="MOD_MIRROR", translate=False)
+            elif not mirror.get("used"):
+                column.label(text="Not symmetric enough, made without the mirror", icon="INFO")
+            else:
+                column.label(text="The mirror spoiled the shape, made without it", icon="INFO")
         if report.get("coarse_thin_parts"):
             column.label(text="Thin parts came out rough:", icon="INFO")
             column.label(text="take more triangles")
@@ -309,7 +327,12 @@ CLASSES = (ShapeKeepSettings, SHAPEKEEP_OT_run, SHAPEKEEP_OT_paint_detail, SHAPE
 
 _RU = {
     "Preset": "Пресет", "Mobile game": "Мобильная игра", "PC game": "Игра на ПК", "Render": "Рендер", "Character": "Персонаж",
-    "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки", "Engine": "Движок", "Polygons": "Полигоны", "Polygons: {:,} > {:,}": "Полигонов: {:,} > {:,}", "Triangles: {:,} > {:,}": "Треугольников: {:,} > {:,}", "Quad count": "Квадов", "Triangle count": "Треугольников", "Own LOD sizes": "Свои размеры LOD", "Each LOD keeps": "Каждый LOD оставляет", "Triangles in each LOD:": "Треугольников в каждом LOD:",
+    "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки", "Engine": "Движок", "Symmetry": "Симметрия", "Symmetry:": "Симметрия:", "Auto": "Авто", "No": "Нет",
+    "Each side is meshed on its own": "Каждая сторона строится сама по себе",
+    "Use the axis the model is most symmetric across, if there is one": "Взять ось, по которой модель симметричнее всего, если такая есть",
+    "Left and right": "Лево и право", "Front and back": "Перед и зад", "Top and bottom": "Верх и низ",
+    "Mirrored across {}": "Зеркально по оси {}", "Not symmetric enough, made without the mirror": "Модель недостаточно симметрична, сделано без зеркала",
+    "The mirror spoiled the shape, made without it": "Зеркало портило форму, сделано без него", "Polygons": "Полигоны", "Polygons: {:,} > {:,}": "Полигонов: {:,} > {:,}", "Triangles: {:,} > {:,}": "Треугольников: {:,} > {:,}", "Quad count": "Квадов", "Triangle count": "Треугольников", "Own LOD sizes": "Свои размеры LOD", "Each LOD keeps": "Каждый LOD оставляет", "Triangles in each LOD:": "Треугольников в каждом LOD:",
     "LOD{}: {:,} triangles": "LOD{}: {:,} треугольников",
     "Each LOD must be smaller than the one before": "Каждый LOD должен быть меньше предыдущего", "Detail strength": "Сила детализации",
     "Your own numbers": "Свои числа", "Set the polygons of each LOD yourself": "Задать полигоны каждого LOD самому",

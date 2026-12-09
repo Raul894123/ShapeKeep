@@ -1,7 +1,7 @@
 """Mesh reduction building blocks. Every function edits the object it is given."""
 import bpy
 import numpy as np
-from mathutils import Matrix
+from mathutils import Matrix, Vector
 
 
 DETAIL_GROUP = "SK_detail"
@@ -71,24 +71,37 @@ def _apply(obj, modifier):
     bpy.ops.object.modifier_apply(modifier=modifier.name)
 
 
-def _collapse(obj, ratio, group=None, keep_group=False):
+def _collapse(obj, ratio, group=None, keep_group=False, mirror=None):
+    """mirror: a plane {"axis", "center"} to collapse both sides alike, or None."""
     mod = obj.modifiers.new("Decimate", "DECIMATE")
     mod.ratio = min(1.0, ratio)
     mod.use_collapse_triangulate = True
     if group:
         # Blender reads the group as a mask: weight 0 is never collapsed. keep_group protects the painted part.
         mod.vertex_group, mod.invert_vertex_group = group, keep_group
-    _apply(obj, mod)
+    if not mirror:
+        _apply(obj, mod)
+        return
+    # The modifier mirrors across the object's own origin: put the plane there while it works.
+    mod.use_symmetry, mod.symmetry_axis = True, mirror["axis"]
+    shift = Vector([mirror["center"] if axis == mirror["axis"] else 0.0 for axis in "XYZ"])
+    obj.data.transform(Matrix.Translation(-shift))
+    try:
+        _apply(obj, mod)
+    finally:
+        obj.data.transform(Matrix.Translation(shift))
+        obj.data.update()
 
 
-def decimate(obj, target_tris, density=DETAIL_DENSITY):
-    """Returns the share of the surface painted for more detail, in percent (0 when nothing is painted)."""
+def decimate(obj, target_tris, density=DETAIL_DENSITY, mirror=None):
+    """Returns the share of the surface painted for more detail, in percent (0 when nothing is painted).
+    mirror: a plane to keep both sides alike, used for the LODs of a mirrored result (their UVs stay)."""
     current = tri_count(obj)
     if current <= target_tris:
         return 0.0
     painted = painted_faces(obj)
-    if painted is None:
-        _collapse(obj, target_tris / current)
+    if painted is None or mirror:
+        _collapse(obj, target_tris / current, mirror=mirror)
         return 0.0
     area = np.empty(len(painted), np.float32)
     obj.data.polygons.foreach_get("area", area)
