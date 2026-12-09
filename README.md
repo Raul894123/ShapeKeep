@@ -82,3 +82,5 @@
     blender --command extension build --source-dir addon/shapekeep --output-dir dist
 
 Лицензия: GPL-3.0-or-later.
+
+При создании аддона был задействован ИИ.
