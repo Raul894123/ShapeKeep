@@ -87,7 +87,7 @@ def settings(target_tris, mode, texture_size, engine="GLTF", lods=0):
         raise Refused("texture_size must be 0, 1024, 2048 or 4096")
     if engine not in ENGINES:
         raise Refused("engine must be GLTF, UNREAL or UNITY")
-    if isinstance(lods, bool) or lods not in range(4):
+    if isinstance(lods, bool) or not isinstance(lods, int) or lods not in range(4):
         raise Refused("lods must be 0, 1, 2 or 3")
     return {"target_tris": target_tris, "mode": mode, "texture_size": texture_size, "engine": engine, "lods": lods}
 
