@@ -1,4 +1,4 @@
-"""Lighter copies of a finished result for distant views: LOD1 has half the triangles, LOD2 a quarter, and so on.
+"""Lighter copies of a finished result for distant views, by default with half, a quarter and an eighth of the triangles.
 
 They are reduced from the finished result, not from the original, so they share its UVs and baked textures.
 """
@@ -8,15 +8,20 @@ MOST = 3
 SMALLEST = 200
 
 
-def make(original, result, target_tris, count, limits, samples=20_000):
-    """Returns ([objects], [reports]). Each LOD is compared with the original; its limits grow with the level,
-    because a LOD is meant to be seen from further away."""
+def budgets(target_tris, count, step=0.5):
+    """Triangles for each LOD when each level keeps step of the one before."""
+    return [max(SMALLEST, int(target_tris * step ** level)) for level in range(1, min(count, MOST) + 1)]
+
+
+def make(original, result, target_tris, lod_tris, limits, samples=20_000):
+    """lod_tris: triangles of each LOD. Returns ([objects], [reports]). Each LOD is compared with the original;
+    its limits grow as it gets lighter, because a LOD is meant to be seen from further away."""
     objects, reports = [], []
-    for level in range(1, min(count, MOST) + 1):
+    for level, tris in enumerate(lod_tris[:MOST], 1):
         lod = remesh.duplicate(result, f"{result.name}_LOD{level}")
-        remesh.decimate(lod, max(SMALLEST, target_tris >> level))
+        remesh.decimate(lod, max(SMALLEST, tris))
         shape = metrics.compare(original, lod, samples)
-        scale = 2 ** level
+        scale = max(1.0, target_tris / max(SMALLEST, tris))
         loose = type(limits)(p95=limits.p95 * scale, region=limits.region * scale, lost_pct=limits.lost_pct * scale)
         problems = loose.problems(shape, {"filled_regions": 0}, {"area_pct": 0.0, "thin_pct": 0.0})
         objects.append(lod)

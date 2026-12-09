@@ -10,17 +10,57 @@ DETAIL_GROUP = "SK_detail"  # the same name as in core.remesh, which needs Blend
 PRESETS = {"MOBILE": (5_000, 1024), "GAME": (20_000, 2048), "CHARACTER": (40_000, 2048), "RENDER": (80_000, 4096)}
 
 
+def _per_face(settings):
+    """Triangles in one face of the result: a quad is two."""
+    return 2 if settings.mode == "QUADS" else 1
+
+
+def _custom(settings):
+    """Any number typed by hand turns the preset into Custom, so the panel never shows a preset that is not used."""
+    if settings.preset != "CUSTOM" and PRESETS[settings.preset] != (settings.target_tris, int(settings.texture_size)):
+        settings.preset = "CUSTOM"
+
+
+def _use_preset(settings, _context):
+    if settings.preset in PRESETS:
+        settings.target_tris, texture = PRESETS[settings.preset]
+        settings.texture_size = str(texture)
+
+
+def _faces(name):
+    """A count shown in faces of the result (quads in Quads mode) and stored in triangles."""
+    def get(settings):
+        return max(1, getattr(settings, name) // _per_face(settings))
+
+    def set(settings, value):
+        setattr(settings, name, int(value) * _per_face(settings))
+        _custom(settings)
+    return get, set
+
+
 class ShapeKeepSettings(bpy.types.PropertyGroup):
-    preset: bpy.props.EnumProperty(name="Preset", default="GAME", items=[
+    preset: bpy.props.EnumProperty(name="Preset", default="GAME", update=_use_preset, items=[
         ("MOBILE", "Mobile game", "5,000 triangles, 1K textures"),
         ("GAME", "PC game", "20,000 triangles, 2K textures"),
         ("CHARACTER", "Character", "40,000 triangles, 2K textures. Keeps hair and fingers"),
         ("RENDER", "Render", "80,000 triangles, 4K textures"),
-        ("CUSTOM", "Custom", "Choose the numbers yourself")])
+        ("CUSTOM", "Custom", "Your own numbers")])
     mode: bpy.props.EnumProperty(name="Mesh", default="QUADS", items=[
         ("QUADS", "Quads", "For characters, animation and further editing"),
         ("TRIS", "Triangles", "Most accurate. Best for props that do not bend")])
     target_tris: bpy.props.IntProperty(name="Triangles", default=20_000, min=200, max=1_000_000)
+    count: bpy.props.IntProperty(name="Polygons", min=100, max=1_000_000, soft_max=200_000, step=100,
+                                 description="Faces in the result: quads in Quads mode, triangles in Triangles mode",
+                                 get=_faces("target_tris")[0], set=_faces("target_tris")[1])
+    lod_custom: bpy.props.BoolProperty(name="Own LOD sizes", description="Set the polygons of each LOD yourself")
+    lod_step: bpy.props.IntProperty(name="Each LOD keeps", default=50, min=10, max=90, subtype="PERCENTAGE",
+                                    description="Share of the polygons of the level before")
+    # LODs are always triangles: they are reduced from the result, which keeps its UVs but not its quads.
+    lod1_tris: bpy.props.IntProperty(name="LOD1", default=10_000, min=200, max=1_000_000, step=100)
+    lod2_tris: bpy.props.IntProperty(name="LOD2", default=5_000, min=200, max=1_000_000, step=100)
+    lod3_tris: bpy.props.IntProperty(name="LOD3", default=2_500, min=200, max=1_000_000, step=100)
+    detail_density: bpy.props.FloatProperty(name="Detail strength", default=4.0, min=1.0, max=10.0, step=50, precision=1,
+                                            description="How many times denser the painted areas are than the rest")
     engine: bpy.props.EnumProperty(name="Engine", default="GLTF", items=[
         ("GLTF", "Blender / Godot / glTF", "OpenGL normal map; roughness, metallic and AO packed in one ORM texture"),
         ("UNREAL", "Unreal Engine", "DirectX normal map and an ORM texture; PNG files next to the model"),
@@ -32,11 +72,18 @@ class ShapeKeepSettings(bpy.types.PropertyGroup):
     output_format: bpy.props.EnumProperty(name="Format", default=".glb", items=[
         (".glb", "GLB", ""), (".fbx", "FBX", "With PNG textures next to each model"), (".blend", "BLEND", "")])
     texture_size: bpy.props.EnumProperty(name="Textures", default="2048", items=[
-        ("0", "None", "Shape only"), ("1024", "1K", ""), ("2048", "2K", ""), ("4096", "4K", "")])
+        ("0", "None", "Shape only"), ("1024", "1K", ""), ("2048", "2K", ""), ("4096", "4K", "")],
+        update=lambda settings, _context: _custom(settings))
+
+    def lod_sizes(self):
+        """Triangles of each LOD that will be made."""
+        if self.lod_custom:
+            return [getattr(self, f"lod{level}_tris") for level in range(1, self.lods + 1)]
+        return [max(200, int(self.target_tris * (self.lod_step / 100) ** level)) for level in range(1, self.lods + 1)]
 
     def resolved(self):
-        tris, texture = PRESETS.get(self.preset) or (self.target_tris, int(self.texture_size))
-        return {"target_tris": tris, "mode": self.mode, "texture_size": texture, "engine": self.engine, "lods": self.lods}
+        return {"target_tris": self.target_tris, "mode": self.mode, "texture_size": int(self.texture_size), "engine": self.engine,
+                "lods": self.lods, "lod_tris": self.lod_sizes() or None, "detail_density": self.detail_density}
 
 
 class SHAPEKEEP_OT_run(bpy.types.Operator):
@@ -169,14 +216,18 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
         layout, settings = self.layout, context.scene.shapekeep
         layout.prop(settings, "preset")
         layout.row().prop(settings, "mode", expand=True)
-        if settings.preset == "CUSTOM":
-            layout.prop(settings, "target_tris")
-            layout.prop(settings, "texture_size")
+        column = layout.column(align=True)
+        column.prop(settings, "count", text="Quad count" if settings.mode == "QUADS" else "Triangle count")
+        column.prop(settings, "texture_size")
         layout.prop(settings, "engine")
         layout.prop(settings, "lods")
+        if settings.lods:
+            self._lods(layout.box(), settings)
         row = layout.row(align=True)
         row.operator("shapekeep.paint_detail", icon="BRUSH_DATA")
         row.operator("shapekeep.clear_detail", text="", icon="X")
+        if context.object and context.object.type == "MESH" and DETAIL_GROUP in context.object.vertex_groups:
+            layout.prop(settings, "detail_density", slider=True)
         row = layout.row()
         row.scale_y = 1.8
         row.operator("shapekeep.run", icon="MOD_REMESH")
@@ -205,6 +256,21 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
         layout.separator()
         layout.operator("shapekeep.bridge", icon="LINKED" if bridge.running() else "UNLINKED", depress=bridge.running())
 
+    def _lods(self, box, settings):
+        box.prop(settings, "lod_custom")
+        column = box.column(align=True)
+        if settings.lod_custom:
+            column.label(text="Triangles in each LOD:")
+            for level in range(1, settings.lods + 1):
+                column.prop(settings, f"lod{level}_tris")
+            sizes = settings.lod_sizes()
+            if any(a >= b for a, b in zip(sizes, [settings.target_tris] + sizes)):
+                box.label(text="Each LOD must be smaller than the one before", icon="ERROR")
+        else:
+            column.prop(settings, "lod_step", slider=True)
+            for level, tris in enumerate(settings.lod_sizes(), 1):
+                column.label(text=_("LOD{}: {:,} triangles").format(level, tris), translate=False)
+
     def _job(self, box, job):
         if job.state == "running":
             box.label(text=_("Working: {} s").format(int(job.job.elapsed)), icon="SORTTIME")
@@ -222,7 +288,8 @@ class SHAPEKEEP_PT_panel(bpy.types.Panel):
         column.label(text="Shape kept" if report["passed"] else "Shape changed too much, check it",
                      icon="CHECKMARK" if report["passed"] else "ERROR")
         column = box.column(align=True)
-        column.label(text=f"{report['input']['tris']:,} > {shape['topology']['tris']:,}", translate=False)
+        column.label(text=_("Polygons: {:,} > {:,}").format(report["input"]["faces"], shape["topology"]["faces"]), translate=False)
+        column.label(text=_("Triangles: {:,} > {:,}").format(report["input"]["tris"], shape["topology"]["tris"]), translate=False)
         column.label(text=_("Quads: {:.0f}%").format(shape["topology"]["quad_pct"]), translate=False)
         column.label(text=_("Deviation: {:.2f}% of size").format(shape["worst_p95"] * 100), translate=False)
         if report["strategy"] == "quad_dominant":
@@ -242,7 +309,13 @@ CLASSES = (ShapeKeepSettings, SHAPEKEEP_OT_run, SHAPEKEEP_OT_paint_detail, SHAPE
 
 _RU = {
     "Preset": "Пресет", "Mobile game": "Мобильная игра", "PC game": "Игра на ПК", "Render": "Рендер", "Character": "Персонаж",
-    "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки", "Engine": "Движок", "Whole folder": "Целая папка", "Models": "Модели", "Results": "Результаты", "Format": "Формат",
+    "More triangles may give quads": "Больше треугольников может дать квады", "Try the Triangles mode instead": "Здесь лучше режим «Треугольники»", "Custom": "Свои настройки", "Engine": "Движок", "Polygons": "Полигоны", "Polygons: {:,} > {:,}": "Полигонов: {:,} > {:,}", "Triangles: {:,} > {:,}": "Треугольников: {:,} > {:,}", "Quad count": "Квадов", "Triangle count": "Треугольников", "Own LOD sizes": "Свои размеры LOD", "Each LOD keeps": "Каждый LOD оставляет", "Triangles in each LOD:": "Треугольников в каждом LOD:",
+    "LOD{}: {:,} triangles": "LOD{}: {:,} треугольников",
+    "Each LOD must be smaller than the one before": "Каждый LOD должен быть меньше предыдущего", "Detail strength": "Сила детализации",
+    "Your own numbers": "Свои числа", "Set the polygons of each LOD yourself": "Задать полигоны каждого LOD самому",
+    "Share of the polygons of the level before": "Доля полигонов от предыдущего уровня",
+    "How many times denser the painted areas are than the rest": "Во сколько раз закрашенные места плотнее остальной модели",
+    "Faces in the result: quads in Quads mode, triangles in Triangles mode": "Граней в результате: квадов в режиме «Квады», треугольников в режиме «Треугольники»", "Whole folder": "Целая папка", "Models": "Модели", "Results": "Результаты", "Format": "Формат",
     "Process folder": "Обработать папку", "Stop": "Остановить", "Models in the queue: {}": "Моделей в очереди: {}",
     "Done {} of {}, {} s": "Готово {} из {}, {} с", "Shape kept: {} of {}": "Форма сохранена: {} из {}", "Paint detail": "Рисовать детализацию", "Clear": "Очистить", "LODs": "Уровни LOD",
     "Thin parts came out rough:": "Тонкие детали вышли грубыми:", "take more triangles": "возьми больше треугольников",

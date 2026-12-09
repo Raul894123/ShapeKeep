@@ -75,7 +75,8 @@ class SceneJob:
 
 
 def _export(obj, path):
-    """Write what the user sees (modifiers applied) in the rest pose, with its weights, without parents or animation."""
+    """Write what the user sees (modifiers applied) in the rest pose, with its weights, without parents or animation.
+    Shape keys are kept when the only modifiers are rigs; other modifiers have to be applied, and that drops them."""
     rigs = [m for m in obj.modifiers if m.type == "ARMATURE" and m.show_viewport]
     for mod in rigs:
         mod.show_viewport = False
@@ -84,7 +85,13 @@ def _export(obj, path):
         world = obj.matrix_world.copy()
         copy = obj.copy()
         baked = None
-        if obj.modifiers or obj.data.shape_keys:
+        only_rigs = all(m.type == "ARMATURE" or not m.show_viewport for m in obj.modifiers)
+        if obj.data.shape_keys and only_rigs:
+            baked = obj.data.copy()  # the copy has its own shape keys, set to the rest shape below
+            for block in baked.shape_keys.key_blocks:
+                block.value = 0.0
+            copy.data = baked
+        elif obj.modifiers or obj.data.shape_keys:
             baked = bpy.data.meshes.new_from_object(evaluated)
             copy.data = baked
     finally:

@@ -81,7 +81,7 @@ def _collapse(obj, ratio, group=None, keep_group=False):
     _apply(obj, mod)
 
 
-def decimate(obj, target_tris):
+def decimate(obj, target_tris, density=DETAIL_DENSITY):
     """Returns the share of the surface painted for more detail, in percent (0 when nothing is painted)."""
     current = tri_count(obj)
     if current <= target_tris:
@@ -103,7 +103,7 @@ def decimate(obj, target_tris):
     trial_painted = painted_faces(trial)
     usual = int(trial_painted.sum()) if trial_painted is not None else 0
     bpy.data.objects.remove(trial)
-    wanted = min(painted_tris, int(usual * DETAIL_DENSITY), int(target_tris * 0.6))
+    wanted = min(painted_tris, int(usual * density), int(target_tris * 0.6))
     # Reduce the rest first with the painted part held, then the painted part.
     _collapse(obj, (target_tris - wanted + painted_tris) / current, DETAIL_GROUP, keep_group=True)
     _collapse(obj, target_tris / tri_count(obj), DETAIL_GROUP)

@@ -23,6 +23,6 @@ def watch():
     area.tag_redraw(); bpy.app.timers.register(shoot, first_interval=4)
 def shoot():
     with bpy.context.temp_override(window=bpy.context.window_manager.windows[0]): bpy.ops.screen.screenshot(filepath=flag + ".png")
-    for o in bpy.data.objects: print("OBJ", o.name, o.type, "hidden" if o.hide_get() else "visible", "parent", o.parent.name if o.parent else None, [(m.type, m.object.name if getattr(m, "object", None) else None) for m in o.modifiers], "groups", len(o.vertex_groups))
+    for o in bpy.data.objects: print("OBJ", o.name, o.type, "hidden" if o.hide_get() else "visible", "parent", o.parent.name if o.parent else None, [(m.type, m.object.name if getattr(m, "object", None) else None) for m in o.modifiers], "groups", len(o.vertex_groups), "keys", [k.name for k in o.data.shape_keys.key_blocks] if o.type == "MESH" and o.data.shape_keys else None)
     bpy.ops.wm.quit_blender()
 bpy.app.timers.register(setup, first_interval=2); bpy.app.timers.register(watch, first_interval=3)

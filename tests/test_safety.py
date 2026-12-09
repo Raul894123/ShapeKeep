@@ -116,6 +116,19 @@ class Settings(unittest.TestCase):
             with self.assertRaises(safety.Refused, msg=bad):
                 safety.settings(20000, "TRIS", 2048, bad)
 
+    def test_own_counts(self):
+        self.assertEqual(safety.settings(0, "QUADS", 0, target_polygons=8000)["target_tris"], 16000)
+        self.assertEqual(safety.settings(0, "TRIS", 0, target_polygons=8000)["target_tris"], 8000)
+        checked = safety.settings(20000, "TRIS", 0, lod_tris=[9000, 3000])
+        self.assertEqual((checked["lods"], checked["lod_tris"]), (2, [9000, 3000]))
+        self.assertEqual(safety.settings(20000, "TRIS", 0, detail_density=7)["detail_density"], 7.0)
+        for bad in ({"target_polygons": 50}, {"target_polygons": 600_000}, {"target_polygons": 1.5}, {"lod_tris": [20000]},
+                    {"lod_tris": [5000, 9000]}, {"lod_tris": [5000, 5000]}, {"lod_tris": [100]}, {"lod_tris": [1, 2, 3, 4]},
+                    {"lod_tris": "9000"}, {"lod_tris": [True]}, {"detail_density": 0.5}, {"detail_density": 11},
+                    {"detail_density": float("nan")}, {"detail_density": True}):
+            with self.subTest(bad=bad), self.assertRaises(safety.Refused):
+                safety.settings(20000, "QUADS", 0, **bad)
+
     def test_lods(self):
         self.assertEqual(safety.settings(20000, "TRIS", 2048, "GLTF", 3)["lods"], 3)
         for bad in (4, -1, True, 1.0, "2"):

@@ -22,6 +22,8 @@ MAX_WAIT = 45
 
 _SETTINGS = {
     "target_tris": {"type": "integer", "minimum": 200, "maximum": 1000000, "default": 20000, "description": "Triangle budget. A quad counts as two."},
+    "target_polygons": {"type": "integer", "minimum": 100, "description": "Instead of target_tris: faces in the result, so in QUADS mode the number of quads. "
+                        "Use it when the user names a polygon or quad count."},
     "mode": {"type": "string", "enum": ["QUADS", "TRIS"], "default": "QUADS", "description": "QUADS for things that bend or will be edited, TRIS for static props (most accurate)."},
     "texture_size": {"type": "integer", "enum": [0, 1024, 2048, 4096], "default": 2048, "description": "Size of the baked textures; 0 skips baking."},
     "engine": {"type": "string", "enum": ["GLTF", "UNREAL", "UNITY"], "default": "GLTF",
@@ -34,6 +36,10 @@ _SETTINGS = {
                            "center": {"type": "array", "items": {"type": "number"}, "minItems": 3, "maxItems": 3}, "radius": {"type": "number", "exclusiveMinimum": 0}}}},
     "lods": {"type": "integer", "minimum": 0, "maximum": 3, "default": 0,
              "description": "Extra levels of detail in the same file, named _LOD1.._LOD3, with 1/2, 1/4 and 1/8 of target_tris; they share the textures. report.lods has each one's accuracy."},
+    "lod_tris": {"type": "array", "minItems": 1, "maxItems": 3, "items": {"type": "integer", "minimum": 200},
+                 "description": "Instead of lods: the triangles of each LOD yourself, largest first, each below target_tris. A quad counts as two."},
+    "detail_density": {"type": "number", "minimum": 1, "maximum": 10, "default": 4,
+                       "description": "How many times denser the detail areas (detail_spheres or painted) are than the rest."},
 }
 
 
@@ -104,9 +110,20 @@ def analyze_model(path):
     return answer["report"]
 
 
-def process_model(path, output, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF", lods=0, detail_spheres=None):
-    spec = dict(safety.settings(target_tris, mode, texture_size, engine, lods), detail_spheres=safety.spheres(detail_spheres), input=safety.input_file(path), output=safety.output_file(output))
-    safety.texture_files(spec["output"], engine, texture_size)
+_DEFAULTS = {"target_tris": 20000, "mode": "QUADS", "texture_size": 2048, "engine": "GLTF", "lods": 0}
+
+
+def _settings(options):
+    unknown = set(options) - set(_SETTINGS) - {"detail_spheres"}
+    if unknown:
+        raise safety.Refused("unknown setting: " + ", ".join(sorted(map(str, unknown))))
+    return safety.settings(**dict(_DEFAULTS, **{k: v for k, v in options.items() if k != "detail_spheres"}))
+
+
+def process_model(path, output, detail_spheres=None, **options):
+    checked = _settings(options)
+    spec = dict(checked, detail_spheres=safety.spheres(detail_spheres), input=safety.input_file(path), output=safety.output_file(output))
+    safety.texture_files(spec["output"], checked["engine"], checked["texture_size"])
     folder = jobs.tempfile.mkdtemp(prefix="shapekeep_")
     try:
         job_id, _ = _start(dict(spec, preview=os.path.join(folder, "preview.png")), folder)
@@ -116,10 +133,12 @@ def process_model(path, output, target_tris=20000, mode="QUADS", texture_size=20
     return {"job_id": job_id, "next": "call get_report"}
 
 
-def process_folder(folder, output_folder, output_format="glb", target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF", lods=0):
-    checked = safety.settings(target_tris, mode, texture_size, engine, lods)
+def process_folder(folder, output_folder, output_format="glb", **options):
+    if "detail_spheres" in options:
+        raise safety.Refused("detail_spheres are for one model; paint the SK_detail group in each file instead")
+    checked = _settings(options)
     inputs = safety.input_folder(folder)
-    outputs = safety.batch_outputs(inputs, output_folder, "." + str(output_format).lower().lstrip("."), engine, texture_size)
+    outputs = safety.batch_outputs(inputs, output_folder, "." + str(output_format).lower().lstrip("."), checked["engine"], checked["texture_size"])
     if _busy():
         raise RuntimeError("another job is still running; wait for it with get_report")
     batch = jobs.Batch(_find_blender(), [dict(checked, input=i, output=o) for i, o in zip(inputs, outputs)])
@@ -158,8 +177,8 @@ def list_scene_objects():
     return _call_scene("list_objects")
 
 
-def process_scene_object(object, target_tris=20000, mode="QUADS", texture_size=2048, engine="GLTF", lods=0, detail_spheres=None):
-    _call_scene("start", object=str(object), detail_spheres=safety.spheres(detail_spheres), **safety.settings(target_tris, mode, texture_size, engine, lods))
+def process_scene_object(object, detail_spheres=None, **options):
+    _call_scene("start", object=str(object), detail_spheres=safety.spheres(detail_spheres), **_settings(options))
     return {"job_id": "scene", "next": "call get_report"}
 
 
@@ -200,7 +219,7 @@ def _respond(message):
         params = {}
     if method == "initialize":
         return {"protocolVersion": params.get("protocolVersion", "2025-06-18"), "capabilities": {"tools": {}},
-                "serverInfo": {"name": "shapekeep", "version": "0.3.0"}}
+                "serverInfo": {"name": "shapekeep", "version": "0.4.0"}}
     if method == "ping":
         return {}
     if method == "tools/list":

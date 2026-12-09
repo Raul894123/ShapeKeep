@@ -53,7 +53,8 @@ def _start(request):
     obj = bpy.context.view_layer.objects.get(request["object"])
     if obj is None:
         raise RuntimeError(f"no object named {request['object']!r}")
-    checked = safety.settings(request["target_tris"], request["mode"], request["texture_size"], request.get("engine", "GLTF"), request.get("lods", 0))
+    checked = safety.settings(request["target_tris"], request["mode"], request["texture_size"], request.get("engine", "GLTF"), request.get("lods", 0),
+                              request.get("lod_tris"), request.get("detail_density", safety.DETAIL_DENSITY[1]))
     return scene_jobs.start(obj, detail_spheres=safety.spheres(request.get("detail_spheres")), **checked).status()
 
 

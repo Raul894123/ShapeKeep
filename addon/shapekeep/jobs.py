@@ -67,6 +67,7 @@ def _summary(spec, answer):
     if entry["ok"]:
         report = answer["report"]
         entry.update(passed=report["passed"], strategy=report["strategy"], tris=report["shape"]["topology"]["tris"],
+                     faces=report["shape"]["topology"]["faces"], lod_tris=[lod["tris"] for lod in report.get("lods", [])],
                      worst_p95=report["shape"]["worst_p95"], seconds=report["total_seconds"], warnings=report["warnings"])
     else:
         entry["error"] = (answer or {}).get("error", "not run")

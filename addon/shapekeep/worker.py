@@ -12,9 +12,9 @@ import bpy
 
 if __package__ in (None, ""):
     sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-    from shapekeep.core import bake, files, lods, metrics, pipeline, preview, remesh, rig
+    from shapekeep.core import bake, files, lods, metrics, pipeline, preview, remesh, rig, shapes
 else:
-    from .core import bake, files, lods, metrics, pipeline, preview, remesh, rig
+    from .core import bake, files, lods, metrics, pipeline, preview, remesh, rig, shapes
 
 
 def _use_gpu():
@@ -59,7 +59,8 @@ def run(job):
     else:
         if job.get("detail_spheres"):
             remesh.paint_spheres(original, job["detail_spheres"])
-        result, report = pipeline.process(original, int(job["target_tris"]), job["mode"])
+        result, report = pipeline.process(original, int(job["target_tris"]), job["mode"],
+                                          detail_density=float(job.get("detail_density", remesh.DETAIL_DENSITY)))
         if job.get("texture_size"):
             t = time.time()
             bpy.context.scene.render.engine = "CYCLES"
@@ -68,8 +69,9 @@ def run(job):
             report["bake"] = bake.transfer(original, result, int(job["texture_size"]), worst, job.get("engine", "GLTF"))
             report["bake"].update(device=device, seconds=round(time.time() - t, 1))
         objects = [result]
-        if job.get("lods"):
-            extra, report["lods"] = lods.make(original, result, int(job["target_tris"]), int(job["lods"]), pipeline.Limits())
+        lod_tris = job.get("lod_tris") or lods.budgets(int(job["target_tris"]), int(job.get("lods", 0)))
+        if lod_tris:
+            extra, report["lods"] = lods.make(original, result, int(job["target_tris"]), lod_tris, pipeline.Limits())
             # Unity groups meshes that end in _LOD0, _LOD1 and so on.
             result.name = f"{result.name}_LOD0"
             objects += extra
@@ -81,6 +83,11 @@ def run(job):
             if skeleton:
                 report["rig"].update(_posed(original, result, skeleton))
                 objects.append(skeleton)
+        meshes = [o for o in objects if o.type == "MESH"]
+        report["shape_keys"] = shapes.transfer(original, meshes)
+        if report["shape_keys"]:
+            report["shape_keys"].update(shapes.check(original, result, metrics.compare))
+            report["shape_keys"]["passed"] = report["shape_keys"]["worst_region"] <= POSED_LIMIT
         files.save(objects, job["output"])
         report["output"] = job["output"]
         if job.get("texture_size"):

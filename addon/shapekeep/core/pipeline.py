@@ -43,16 +43,16 @@ def _quads(base, target_tris, places=(), seed=0, lenses=()):
     return quads.even_quads(base, target_tris, diagonal, places=quads.merge_places(places, diagonal * 0.03), seed=seed, lenses=lenses)
 
 
-def _quad_dominant(base, target_tris):
+def _quad_dominant(base, target_tris, density=remesh.DETAIL_DENSITY):
     work = remesh.duplicate(base, "SK_quad_dominant")
-    remesh.decimate(work, target_tris)
+    remesh.decimate(work, target_tris, density)
     remesh.join_to_quads(work)
     return work
 
 
-def _triangles(base, target_tris):
+def _triangles(base, target_tris, density=remesh.DETAIL_DENSITY):
     work = remesh.duplicate(base, "SK_triangles")
-    remesh.decimate(work, target_tris)
+    remesh.decimate(work, target_tris, density)
     return work
 
 
@@ -108,7 +108,7 @@ class _Best:
         return bool(self.attempt and self.attempt["passed"])
 
 
-def _run_quads(best, lenses=()):
+def _run_quads(best, lenses=(), density=remesh.DETAIL_DENSITY):
     """Even quads first. Each retry enlarges the places where the earlier ones damaged the shape."""
     places, misses = [], 0
     for seed in range(QUAD_ROUNDS):
@@ -129,10 +129,10 @@ def _run_quads(best, lenses=()):
         else:
             places = places + wrong
     if not best.passed:
-        best.run("quad_dominant", _quad_dominant)
+        best.run("quad_dominant", lambda base, tris: _quad_dominant(base, tris, density))
 
 
-def process(original, target_tris=10_000, mode="QUADS", limits=None, samples=40_000):
+def process(original, target_tris=10_000, mode="QUADS", limits=None, samples=40_000, detail_density=remesh.DETAIL_DENSITY):
     """Returns (object, report). report["passed"] is False when nothing met the limits;
     the object is then the closest attempt and must be shown as a failure."""
     limits = limits or Limits()
@@ -142,7 +142,8 @@ def process(original, target_tris=10_000, mode="QUADS", limits=None, samples=40_
     base = remesh.duplicate(original, "SK_base")
     report = {"input": metrics.topology(original), "mode": mode, "target_tris": target_tris, "attempts": []}
     cleaning = {"welded_verts": clean.weld(base, diagonal * 1e-6)}
-    report["detail_painted_pct"] = round(remesh.decimate(base, max(WORKING_TRIS, target_tris * 4)), 2)
+    # The working mesh keeps the painted part dense whatever the final density, so it is not lost before it counts.
+    report["detail_painted_pct"] = round(remesh.decimate(base, max(WORKING_TRIS, target_tris * 4), max(detail_density, remesh.DETAIL_DENSITY)), 2)
     cleaning.update(clean.repair(base, diagonal))
     cleaning["shape"] = metrics.compare(original, base, samples)
     # Specks are dropped on purpose; anything else missing after cleaning is a real loss.
@@ -152,9 +153,9 @@ def process(original, target_tris=10_000, mode="QUADS", limits=None, samples=40_
 
     best = _Best(base, target_tris, limits, samples, report["attempts"])
     if mode == "QUADS":
-        _run_quads(best, quads.detail_lenses(base, diagonal))
+        _run_quads(best, quads.detail_lenses(base, diagonal, detail_density), detail_density)
     else:
-        best.run("triangles", _triangles)
+        best.run("triangles", lambda base, tris: _triangles(base, tris, detail_density))
     bpy.data.objects.remove(base)
     if best.object is None:
         raise remesh.RemeshError("every strategy failed: " + "; ".join(a["error"] for a in report["attempts"]))

@@ -16,6 +16,7 @@ TEXTURES = {"GLTF": ("basecolor", "normal", "orm"), "UNREAL": ("basecolor", "nor
             "UNITY": ("basecolor", "normal", "metallicsmoothness", "occlusion")}
 TEXTURE_SIZES = (0, 1024, 2048, 4096)
 TRIS_RANGE = (200, 1_000_000)
+DETAIL_DENSITY = (1.0, 4.0, 10.0)  # lowest, usual, highest
 MAX_INPUT_BYTES = 4 * 1024 ** 3
 MAX_BATCH = 100
 
@@ -132,19 +133,39 @@ def spheres(value):
     return checked
 
 
-def settings(target_tris, mode, texture_size, engine="GLTF", lods=0):
-    """The same values, checked. JSON callers can send anything, whatever the tool schema says."""
-    if isinstance(target_tris, bool) or not isinstance(target_tris, int) or not TRIS_RANGE[0] <= target_tris <= TRIS_RANGE[1]:
-        raise Refused("target_tris must be a whole number from {} to {}".format(*TRIS_RANGE))
+def _whole(value):
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def settings(target_tris, mode, texture_size, engine="GLTF", lods=0, lod_tris=None, detail_density=DETAIL_DENSITY[1],
+             target_polygons=None):
+    """The same values, checked. JSON callers can send anything, whatever the tool schema says.
+    target_polygons, when given, replaces target_tris: faces of the result, so a quad counts once."""
     if mode not in MODES:
         raise Refused("mode must be QUADS or TRIS")
+    if target_polygons is not None:
+        if not _whole(target_polygons) or target_polygons < 100:
+            raise Refused("target_polygons must be a whole number of at least 100")
+        target_tris = target_polygons * 2 if mode == "QUADS" else target_polygons
+    if not _whole(target_tris) or not TRIS_RANGE[0] <= target_tris <= TRIS_RANGE[1]:
+        raise Refused("target_tris must be a whole number from {} to {}".format(*TRIS_RANGE))
     if isinstance(texture_size, bool) or texture_size not in TEXTURE_SIZES:
         raise Refused("texture_size must be 0, 1024, 2048 or 4096")
     if engine not in ENGINES:
         raise Refused("engine must be GLTF, UNREAL or UNITY")
-    if isinstance(lods, bool) or not isinstance(lods, int) or lods not in range(4):
+    if not _whole(lods) or lods not in range(4):
         raise Refused("lods must be 0, 1, 2 or 3")
-    return {"target_tris": target_tris, "mode": mode, "texture_size": texture_size, "engine": engine, "lods": lods}
+    if lod_tris is not None:
+        if (not isinstance(lod_tris, list) or not 1 <= len(lod_tris) <= 3 or not all(_whole(n) for n in lod_tris)
+                or any(not TRIS_RANGE[0] <= n < target_tris for n in lod_tris)
+                or any(a <= b for a, b in zip(lod_tris, lod_tris[1:]))):
+            raise Refused(f"lod_tris must be 1 to 3 whole numbers, each smaller than the one before, from {TRIS_RANGE[0]} to below target_tris")
+        lods = len(lod_tris)
+    if (isinstance(detail_density, bool) or not isinstance(detail_density, (int, float))
+            or not DETAIL_DENSITY[0] <= detail_density <= DETAIL_DENSITY[2]):
+        raise Refused("detail_density must be a number from {} to {}".format(DETAIL_DENSITY[0], DETAIL_DENSITY[2]))
+    return {"target_tris": target_tris, "mode": mode, "texture_size": texture_size, "engine": engine, "lods": lods,
+            "lod_tris": lod_tris, "detail_density": float(detail_density)}
 
 
 def texture_files(output, engine, texture_size):

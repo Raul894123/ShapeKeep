@@ -383,20 +383,22 @@ def usual_size(obj, target_tris):
 
 def magnify(co, places, size, power):
     """Enlarge the space around the given places, like a lens, so more quads land there.
-    size is one radius or one per place. Everything further away only shifts outwards, so nothing folds or overlaps."""
+    size and power are one value or one per place. Everything further away only shifts outwards, so nothing folds or overlaps."""
     places = np.array(places, dtype=np.float64).reshape(-1, 3)
     sizes = np.broadcast_to(np.asarray(size, dtype=np.float64), (len(places),))
+    powers = np.broadcast_to(np.asarray(power, dtype=np.float64), (len(places),))
     for i in range(len(places)):
         for points in (co, places):
             away = points - places[i].copy()
             far = np.linalg.norm(away, axis=1)
-            scale = 1 + (power - 1) * -np.expm1(-far / sizes[i]) / np.maximum(far / sizes[i], 1e-9)
+            scale = 1 + (powers[i] - 1) * -np.expm1(-far / sizes[i]) / np.maximum(far / sizes[i], 1e-9)
             points += away * (scale - 1)[:, None]
     return co
 
 
-def detail_lenses(obj, diagonal, cell=0.06, most=6):
-    """Lenses over the areas painted for more detail: [(center, radius)], largest first."""
+def detail_lenses(obj, diagonal, density=remesh.DETAIL_DENSITY, cell=0.06, most=6):
+    """Lenses over the areas painted for more detail: [(center, radius, power)], largest first.
+    Enlarging by power in each direction gives power squared times as many quads on the surface."""
     painted = remesh.painted_faces(obj)
     if painted is None:
         return []
@@ -409,7 +411,7 @@ def detail_lenses(obj, diagonal, cell=0.06, most=6):
     for i in np.argsort(-count)[:most]:
         part = points[index == i]
         center = part.mean(axis=0)
-        lenses.append((center, max(diagonal * 0.02, float(np.sqrt(((part - center) ** 2).sum(1).mean())))))
+        lenses.append((center, max(diagonal * 0.02, float(np.sqrt(((part - center) ** 2).sum(1).mean()))), float(np.sqrt(density))))
     return lenses
 
 
@@ -431,11 +433,12 @@ def even_quads(base, target_tris, diagonal, girth=0.9, places=(), power=2.0, smo
     """QuadriFlow on a copy where thin parts are fattened, and the given places and painted lenses enlarged,
     carried back to base."""
     fat = remesh.duplicate(base, "SK_lens")
-    centers = [c for c, _ in lenses] + [p for p in places]
+    centers = [c for c, _, _ in lenses] + [p for p in places]
     if centers:
-        sizes = [r for _, r in lenses] + [diagonal * 0.02] * len(places)
+        sizes = [r for _, r, _ in lenses] + [diagonal * 0.02] * len(places)
+        powers = [p for _, _, p in lenses] + [power] * len(places)
         co, _ = _arrays(fat.data)
-        fat.data.vertices.foreach_set("co", magnify(co, centers, sizes, power).astype(np.float32).ravel())
+        fat.data.vertices.foreach_set("co", magnify(co, centers, sizes, powers).astype(np.float32).ravel())
         fat.data.update()
     lens = fat
     fat = inflate(lens, usual_size(lens, target_tris), girth)

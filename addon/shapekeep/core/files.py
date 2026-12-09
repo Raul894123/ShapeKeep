@@ -3,7 +3,7 @@ import os
 
 import bpy
 
-from . import remesh
+from . import remesh, shapes
 
 IMPORTERS = {
     ".glb": lambda p: bpy.ops.import_scene.gltf(filepath=p),
@@ -49,8 +49,10 @@ def load(path):
         world = armature.matrix_world.copy()
         armature.parent = None  # its parent, often an empty root node, is removed below
         armature.matrix_world = world
-    if any(o.data.shape_keys for o in meshes):
-        warnings.append("Shape keys are not kept.")
+    for obj in meshes:
+        if obj.data.users > 1:
+            obj.data = obj.data.copy()
+    key_names, key_ranges = shapes.capture(meshes)
     for obj in meshes:
         world = obj.matrix_world.copy()
         if obj.data.users > 1:
@@ -73,6 +75,7 @@ def load(path):
         bpy.data.objects.remove(obj)
     result.name = os.path.splitext(os.path.basename(path))[0]
     result["sk_armature"] = armatures[0].name if armatures else ""
+    shapes.collect(result, key_names, key_ranges)
     return result, warnings
 
 
